@@ -42,11 +42,12 @@
   },
   "files": ["src/", "dist/", "README.md", "LICENSE"],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/fix-esm-imports.mjs",
     "test": "bun test",
     "test:unit": "bun test tests/unit",
     "test:integration": "bun test tests/integration",
     "test:tls:node": "node --import tsx --test tests-node/tls-node-tests.ts",
+    "test:built:node": "npm run build && node --test tests-node/built-package.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
