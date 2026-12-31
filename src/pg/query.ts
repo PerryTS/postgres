@@ -30,11 +30,34 @@ export interface QueryArrayConfig<I = any[]> extends QueryConfig<I> {
 /** What the client needs to hear from its running query. */
 export interface QueryOwner {
     statementParsed(name: string, text: string): void;
-    queryRejected(query: Query): void;
+    queryRejected(query: Operation): void;
     queryDone(txnStatus: TxnStatus): void;
 }
 
-export class Query implements QuerySink {
+/** What a query that takes several round trips needs from its client. */
+export interface Link extends QueryOwner {
+    /** False when the socket is full; `drained` calls back when it is not. */
+    send(bytes: Buffer): boolean;
+    drained(callback: () => void): void;
+    pauseReading(paused: boolean): void;
+}
+
+/** Anything a client runs in its turn: a query, a cursor, a COPY. */
+export interface Operation extends QuerySink {
+    readonly name: string | undefined;
+    readonly queryTimeout: number;
+    callback: QueryCallback;
+    prepare(known: string | undefined): Buffer;
+    fail(err: unknown): void;
+}
+
+/** An object for `client.query()` that brings its own operation: the cursors
+ *  and streams of this package. */
+export interface OperationSource {
+    _operation(link: Link, types: CustomTypesConfig): Operation;
+}
+
+export class Query implements Operation {
     readonly text: string | undefined;
     readonly name: string | undefined;
     readonly queryTimeout: number;

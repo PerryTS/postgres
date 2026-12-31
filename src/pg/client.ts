@@ -7,16 +7,27 @@
 import { EventEmitter } from 'node:events';
 import {
     destroyConnection,
+    pauseReading,
     refConnection,
+    sendMore,
     sendRaw,
     startConnection,
+    whenDrained,
     type Connection,
 } from '../connection';
 import type { PgNotice } from '../notice';
 import type { Notification as CoreNotification, TxnStatus } from '../protocol/decoder';
 import { resolveConfig, toConnectOptions, type ClientConfig, type ResolvedConfig } from './config';
 import { databaseError, noticeMessage, type NoticeMessage } from './errors';
-import { Query, type QueryArrayConfig, type QueryCallback, type QueryConfig, type QueryOwner } from './query';
+import {
+    Query,
+    type Link,
+    type Operation,
+    type OperationSource,
+    type QueryArrayConfig,
+    type QueryCallback,
+    type QueryConfig,
+} from './query';
 import type { FieldDef } from './result';
 import { TypeOverrides, type TypeFormat, type TypeParser } from './types';
 import { escapeIdentifier, escapeLiteral } from './utils';
@@ -70,7 +81,7 @@ export function ownStack(err: unknown): never {
     throw err;
 }
 
-export class Client extends EventEmitter<ClientEvents> implements QueryOwner {
+export class Client extends EventEmitter<ClientEvents> implements Link {
     readonly user: string | undefined;
     readonly database: string | undefined;
     readonly port: number;
@@ -98,8 +109,8 @@ export class Client extends EventEmitter<ClientEvents> implements QueryOwner {
     private connectTimer: ReturnType<typeof setTimeout> | null = null;
     private readyForQuery: boolean = false;
     private hasExecuted: boolean = false;
-    private activeQuery: Query | null = null;
-    private queryQueue: Query[] = [];
+    private activeQuery: Operation | null = null;
+    private queryQueue: Operation[] = [];
     private readonly statements = new Map<string, string>();
     private txStatus: 'I' | 'T' | 'E' | null = null;
 
@@ -297,7 +308,7 @@ export class Client extends EventEmitter<ClientEvents> implements QueryOwner {
     }
 
     /** @internal */
-    queryRejected(query: Query): void {
+    queryRejected(query: Operation): void {
         if (this.activeQuery === query) {
             this.activeQuery = null;
         }
@@ -310,6 +321,21 @@ export class Client extends EventEmitter<ClientEvents> implements QueryOwner {
         this.readyForQuery = true;
         // After the callback of the query that just ended, like pg.
         process.nextTick(() => { this.sendNext(); });
+    }
+
+    /** @internal */
+    send(bytes: Buffer): boolean {
+        return sendMore(this.connection as Connection, bytes);
+    }
+
+    /** @internal */
+    drained(callback: () => void): void {
+        whenDrained(this.connection as Connection, callback);
+    }
+
+    /** @internal */
+    pauseReading(paused: boolean): void {
+        pauseReading(this.connection as Connection, paused);
     }
 
     private setTransactionStatus(status: TxnStatus): void {
@@ -349,6 +375,8 @@ export class Client extends EventEmitter<ClientEvents> implements QueryOwner {
         sendRaw(this.connection as Connection, bytes, query);
     }
 
+    /** Runs a cursor or a stream of this package, and returns it. */
+    query<T extends OperationSource>(source: T): T;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     query<R extends any[] = any[], I = any[]>(config: QueryArrayConfig<I>, values?: I): Promise<QueryArrayResult<R>>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -370,8 +398,17 @@ export class Client extends EventEmitter<ClientEvents> implements QueryOwner {
             params = values as unknown[];
         }
         const settings = typeof config === 'string' ? { text: config } : config;
+        if (typeof settings._operation === 'function') {
+            const operation = (config as OperationSource)._operation(this, this.typeOverrides);
+            if (done !== undefined) {
+                operation.callback = done;
+            }
+            this.enqueue(operation);
+            return config;
+        }
         if (typeof settings.submit === 'function') {
-            throw new Error('@perryts/postgres/pg does not run query objects with submit() (pg-cursor, pg-query-stream, new Query)');
+            throw new Error('@perryts/postgres/pg does not run query objects with submit(). For cursors and streams, '
+                + 'import @perryts/postgres/pg-cursor, pg-query-stream or pg-copy-streams');
         }
         if (done === undefined && typeof settings.callback === 'function') {
             done = settings.callback as QueryCallback;
@@ -395,7 +432,7 @@ export class Client extends EventEmitter<ClientEvents> implements QueryOwner {
         }).catch(ownStack);
     }
 
-    private enqueue(query: Query): void {
+    private enqueue(query: Operation): void {
         const timeout = query.queryTimeout > 0 ? query.queryTimeout : this.settings.queryTimeout;
         if (timeout > 0) {
             const callback = query.callback;

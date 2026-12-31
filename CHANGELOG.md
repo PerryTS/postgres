@@ -6,6 +6,8 @@
 
 - **`@perryts/postgres/pg`** — the API and answers of node-postgres, so that a
   program using `pg` only changes its import. See the README for what differs.
+- **`@perryts/postgres/pg-cursor`**, **`pg-query-stream`** and
+  **`pg-copy-streams`** — the packages of those names, for the `pg` entry.
 - `ConnectOptions.options` (also `options=` in a URL and `PGOPTIONS`),
   `startupParams` and `keepAlive`; `Connection.isOpen()` and the `close` event.
 - A host that starts with `/` is the directory of a Unix-domain socket.

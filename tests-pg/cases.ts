@@ -1,5 +1,6 @@
 // The comparison with node-postgres: the same calls through a `pg`-shaped module, one line per answer.
 // compare.mjs runs this once with the real pg and once with this package and compares the lines.
+import { compareStreams } from './cases-streams';
 import { databaseUrl, restartServer, sleep, within } from './env';
 
 type Any = any;
@@ -582,5 +583,6 @@ export async function compare(D: Any, group: string): Promise<void> {
         await step('counts', async () => [p.totalCount, p.waitingCount].join());
         await p.end();
     }
+    if (group === 'cursor' || group === 'copy') await compareStreams(D, group, step, open);
     line('finished', group);
 }

@@ -44,6 +44,24 @@
       "types": "./dist/pg/index.d.ts",
       "import": "./dist/pg/index.js",
       "default": "./dist/pg/index.js"
+    },
+    "./pg-cursor": {
+      "perry": "./src/pg/cursor.ts",
+      "types": "./dist/pg/cursor.d.ts",
+      "import": "./dist/pg/cursor.js",
+      "default": "./dist/pg/cursor.js"
+    },
+    "./pg-query-stream": {
+      "perry": "./src/pg/query-stream.ts",
+      "types": "./dist/pg/query-stream.d.ts",
+      "import": "./dist/pg/query-stream.js",
+      "default": "./dist/pg/query-stream.js"
+    },
+    "./pg-copy-streams": {
+      "perry": "./src/pg/copy-streams.ts",
+      "types": "./dist/pg/copy-streams.d.ts",
+      "import": "./dist/pg/copy-streams.js",
+      "default": "./dist/pg/copy-streams.js"
     }
   },
   "files": [
@@ -65,6 +83,9 @@
     "@types/bun": "latest",
     "@types/node": "latest",
     "pg": "^8.23.1",
+    "pg-copy-streams": "^7.0.0",
+    "pg-cursor": "^2.22.1",
+    "pg-query-stream": "^4.17.1",
     "tsx": "^4.21.0",
     "typescript": "^5.4"
   }

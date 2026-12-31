@@ -39,12 +39,42 @@ export async function bench(D: Any): Promise<void> {
     await measure('1000 rows', 100, () => rows(1000));
     await measure('10000 rows', 20, () => rows(10000));
     const q = new D.Pool({ connectionString: databaseUrl(), max: 10 });
+    // Every value used, as an application would.
+    await measure('100 rows as JSON', 500, async () => JSON.stringify((await rows(100)).rows).length);
+    await measure('1000 rows as JSON', 100, async () => JSON.stringify((await rows(1000)).rows).length);
+    await measure('10000 rows as JSON', 20, async () => JSON.stringify((await rows(10000)).rows).length);
+    const c = await p.connect();
+    await measure('20000 rows by cursor', 12, async () => {
+        const cursor = c.query(new D.Cursor('select id, name, amount from ' + table));
+        let n = 0;
+        for (let r = await cursor.read(1000); r.length > 0; r = await cursor.read(1000)) n += r.length;
+        await cursor.close();
+        if (n !== 20000) throw new Error('wrong rows');
+    });
+    await measure('20000 rows by COPY to', 12, async () => {
+        let n = 0;
+        for await (const part of c.query(D.copyTo('copy ' + table + ' to stdout'))) n += part.length;
+        if (n < 900000) throw new Error('wrong size');
+    });
+    await c.query('create temp table bench_in(id int, name text)');
+    const lines: Buffer[] = [];
+    for (let i = 0; i < 20; i++) lines.push(Buffer.from((i + '\tsome name or other\n').repeat(1000)));
+    await measure('20000 rows by COPY from', 12, () => new Promise((resolve, reject) => {
+        const s = c.query(D.copyFrom('copy bench_in from stdin'));
+        s.on('finish', resolve);
+        s.on('error', reject);
+        for (let i = 0; i < lines.length; i++) s.write(lines[i]);
+        s.end();
+    }));
+    c.release();
     await measure('50 at once, pool of 10', 200, () => {
         const all: Promise<Any>[] = [];
         for (let i = 0; i < 50; i++) all.push(q.query(byId, [next()]));
         return Promise.all(all);
     });
     await q.end();
+    const rss = (process.memoryUsage().rss / 1048576).toFixed(0);
+    console.log('memory at the end, MB\t' + rss + '\t' + rss);
     await p.query('drop table ' + table);
     await p.end();
 }

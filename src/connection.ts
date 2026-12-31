@@ -58,6 +58,7 @@ import { FORMAT_BINARY, FORMAT_TEXT } from './types/oids';
 import {
     BACKEND_BIND_COMPLETE,
     BACKEND_CLOSE_COMPLETE,
+    BACKEND_COPY_DATA,
     BACKEND_COPY_IN_RESPONSE,
     BACKEND_NO_DATA,
     BACKEND_PARAMETER_DESCRIPTION,
@@ -219,6 +220,22 @@ export interface QuerySink {
     error(err: Error): void;
     /** ReadyForQuery: this query is over and the next one may be sent. */
     ready(txnStatus: TxnStatus): void;
+
+    // For queries that take several round trips (cursors, COPY). A sink
+    // without them is one that sent all of its messages at once.
+
+    /** The statement returns no rows. */
+    noData?(): void;
+    /** The row limit of an Execute was reached; the portal has more. */
+    suspended?(): void;
+    /** The query text was empty. Takes the place of `complete`. */
+    emptyQuery?(): void;
+    /** The server waits for COPY data. Without this the COPY is refused. */
+    copyIn?(): void;
+    /** COPY data from the server: `buf[start..end)`. */
+    copyData?(buf: Buffer, start: number, end: number): void;
+    /** Everything that arrived together has been handed over. */
+    chunkEnd?(): void;
 }
 
 /** How `startConnection` reports. Not part of the public API. */
@@ -507,6 +524,39 @@ export function sendRaw(conn: Connection, bytes: Buffer, sink: QuerySink): void 
     st.sock.write(bytes);
 }
 
+/** More messages for the query that runs. False when the socket is full; see
+ *  `whenDrained`. Not part of the public API. */
+export function sendMore(conn: Connection, bytes: Buffer): boolean {
+    const st = CONN_STATES.get(conn._stateId());
+    if (st === undefined || st.status !== 'querying') {
+        return true; // the connection is gone; that is reported separately
+    }
+    return (st.sock.write(bytes) as unknown) !== false;
+}
+
+/** Call `callback` once the socket has sent what it holds. Not part of the public API. */
+export function whenDrained(conn: Connection, callback: () => void): void {
+    const st = CONN_STATES.get(conn._stateId());
+    if (st !== undefined) {
+        const sock = st.sock as unknown as { once: (event: string, f: () => void) => void };
+        sock.once('drain', callback);
+    }
+}
+
+/** Stop or resume reading from the server. Not part of the public API. */
+export function pauseReading(conn: Connection, paused: boolean): void {
+    const st = CONN_STATES.get(conn._stateId());
+    if (st === undefined || st.status === 'closed') {
+        return;
+    }
+    const sock = st.sock as unknown as { pause: () => void; resume: () => void };
+    if (paused) {
+        sock.pause();
+    } else {
+        sock.resume();
+    }
+}
+
 /** Drop the connection without a goodbye. `err`, if any, is reported as a
  *  socket error would be. Not part of the public API. */
 export function destroyConnection(conn: Connection, err: Error | null): void {
@@ -686,9 +736,18 @@ function onSocketData(id: number, chunk: Buffer): void {
             }
             return true;
         }
+        if (type === BACKEND_COPY_DATA) {
+            if (st.sink !== null && st.sink.copyData !== undefined) {
+                st.sink.copyData(buf, start, end);
+            }
+            return true;
+        }
         handleMessage(id, type, buf.subarray(start, end));
         return st.status !== 'closed';
     });
+    if (st.sink !== null && st.sink.chunkEnd !== undefined) {
+        st.sink.chunkEnd();
+    }
 }
 
 /**
@@ -876,6 +935,22 @@ function handleMessage(id: number, t: number, payload: Buffer): void {
         }
         if (t === BACKEND_COMMAND_COMPLETE) {
             sink.complete(decodeCommandComplete(payload).tag);
+            return;
+        }
+        if (t === BACKEND_NO_DATA && sink.noData !== undefined) {
+            sink.noData();
+            return;
+        }
+        if (t === BACKEND_PORTAL_SUSPENDED && sink.suspended !== undefined) {
+            sink.suspended();
+            return;
+        }
+        if (t === BACKEND_EMPTY_QUERY_RESPONSE && sink.emptyQuery !== undefined) {
+            sink.emptyQuery();
+            return;
+        }
+        if (t === BACKEND_COPY_IN_RESPONSE && sink.copyIn !== undefined) {
+            sink.copyIn();
             return;
         }
     }

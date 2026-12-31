@@ -71,6 +71,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: The driver's own API
         run: $RUN tests-pg/core.ts
+      - name: Cursors and streams
+        if: ${{ !cancelled() }}
+        run: $RUN tests-pg/streams.ts
       - name: The driver's own API, server restarted
         if: ${{ !cancelled() }}
         env:

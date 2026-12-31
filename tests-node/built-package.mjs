@@ -15,4 +15,8 @@ test('the pg-compatible entry, imported and required', async () => {
     const { createRequire } = await import('node:module');
     const required = createRequire(import.meta.url)('@perryts/postgres/pg');
     assert.equal(required.Pool, pg.Pool);
+    const { default: Cursor } = await import('@perryts/postgres/pg-cursor');
+    const { default: QueryStream } = await import('@perryts/postgres/pg-query-stream');
+    const { from, to } = await import('@perryts/postgres/pg-copy-streams');
+    assert.deepEqual([Cursor, QueryStream, from, to].map((f) => typeof f), ['function', 'function', 'function', 'function']);
 });

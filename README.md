@@ -344,12 +344,47 @@ statements, `rowMode: 'array'`), `types.setTypeParser`, `statement_timeout`,
 `query_timeout` and `options=` in the URL work as in `pg`. `tests-pg/` sends
 the same calls through both packages and compares the answers.
 
-What differs from `pg`:
+### Large results and COPY
+
+`pg-cursor`, `pg-query-stream` and `pg-copy-streams` have their counterparts
+here, so that a large export or import never has to fit in memory:
+
+```ts
+import Cursor from '@perryts/postgres/pg-cursor';
+import QueryStream from '@perryts/postgres/pg-query-stream';
+import { from as copyFrom, to as copyTo } from '@perryts/postgres/pg-copy-streams';
+
+const client = await pool.connect();
+try {
+    const cursor = client.query(new Cursor('SELECT * FROM orders WHERE year = $1', [2026]));
+    for (let rows = await cursor.read(1000); rows.length > 0; rows = await cursor.read(1000)) {
+        // 1000 rows at a time
+    }
+    await cursor.close();
+
+    for await (const row of client.query(new QueryStream('SELECT * FROM orders'))) { /* ... */ }
+
+    await pipeline(createReadStream('orders.csv'), client.query(copyFrom('COPY orders FROM STDIN CSV')));
+    await pipeline(client.query(copyTo('COPY orders TO STDOUT CSV')), createWriteStream('out.csv'));
+} finally {
+    client.release();
+}
+```
+
+With `require()`, the classes are `require('@perryts/postgres/pg-cursor').default`
+and `require('@perryts/postgres/pg-query-stream').default`. There is no
+`copyStreams.both` (replication) and no `cursor.end()` (deprecated in
+`pg-cursor`). A COPY that is left early still receives the rest of its data
+before the connection is free; `client.release(true)` drops it instead. When
+the connection is lost during a stream, the stream fails; the originals wait
+forever.
+
+### What differs from `pg`
+
 
 - Refused with an error, not ignored: `binary`, `stream`, `replication`,
   `enableChannelBinding`, `sslnegotiation=direct`, a `client_encoding` other
-  than UTF-8, and query objects with `submit()` (`pg-cursor`,
-  `pg-query-stream`, `pg-copy-streams`).
+  than UTF-8, and other packages' query objects with `submit()`.
 - Not read: `~/.pgpass`, `defaults.parseInputDatesAsUTC`, `defaults.parseInt8`
   (use `types.setTypeParser(20, ...)`). There is no `pg.native`.
 - `?ssl=false` in a URL means no TLS. `pg` takes the word for a true value.
@@ -404,6 +439,25 @@ long-running process. Perry wins everywhere else — cold start, memory
 footprint, deploy size, and the set of platforms you can ship to.
 This driver's job is to make that trade available; the numbers below
 are what it looks like.
+
+### The `pg` entry against `pg`
+
+CPU time per call, this package divided by `pg` 8.23.1; below 1 is cheaper.
+Apple M4, PostgreSQL 17.12, best of 3 rounds taking turns, on a machine that
+was also doing other work (`node tests-pg/bench.mjs`).
+
+| | Node.js 26 | compiled by Perry |
+|---|---|---|
+| `select 1` | 1.18 | 0.88 |
+| 1 row by id | 1.10 | 0.85 |
+| 100 / 1,000 / 10,000 rows of 8 columns | 0.52 / 0.41 / 0.42 | 0.44 / 0.38 / 0.40 |
+| the same, every value written as JSON | 0.78 / 0.71 / 0.68 | 0.55 / 0.65 / 0.70 |
+| 20,000 rows by cursor, 1,000 at a time | 0.89 | 0.63 |
+| 20,000 rows by `COPY TO` / `COPY FROM` | 1.07 / 0.60 | 0.25 / 0.81 |
+| 50 queries at once, pool of 10 | 1.06 | 0.82 |
+
+The JSON rows are closer to what an application sees, because it uses the
+values. For very large results, read in batches with a cursor or a stream.
 
 ### Hot-path throughput (what most benchmarks measure)
 

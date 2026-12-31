@@ -1,4 +1,8 @@
 import pg from '../src/pg/index';
+import { from, to } from '../src/pg/copy-streams';
+import Cursor from '../src/pg/cursor';
+import QueryStream from '../src/pg/query-stream';
 import { bench } from './bench';
 
-bench(pg).then(() => process.exit(0), (e) => { console.log('crashed\t' + e.message); process.exit(1); });
+bench({ ...pg, Cursor: Cursor, QueryStream: QueryStream, copyFrom: from, copyTo: to })
+    .then(() => process.exit(0), (e) => { console.log('crashed\t' + e.message); process.exit(1); });
