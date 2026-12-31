@@ -2,6 +2,7 @@
 
 import type { QuerySink } from '../connection';
 import type { TxnStatus } from '../protocol/decoder';
+import { JsonReader } from './json';
 import { Result, RowReader } from './result';
 import type { CustomTypesConfig } from './types';
 import { prepareValue } from './utils';
@@ -25,6 +26,12 @@ export interface QueryConfig<I = any[]> {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface QueryArrayConfig<I = any[]> extends QueryConfig<I> {
     rowMode: 'array';
+}
+
+/** Asks for the bytes of `JSON.stringify(rows)` instead of rows. Not in pg. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface QueryJsonConfig<I = any[]> extends QueryConfig<I> {
+    rowMode: 'json';
 }
 
 /** What the client needs to hear from its running query. */
@@ -71,11 +78,12 @@ export class Query implements Operation {
     private result: Result;
     private results: Result[] | null = null;
     private reader: RowReader | null = null;
+    private json: JsonReader | null = null;
     /** A type parser threw; the rest of the rows is skipped. */
     private failure: { error: unknown } | null = null;
     private reported: boolean = false;
 
-    constructor(config: Partial<QueryArrayConfig<unknown[]>>, values: unknown[] | undefined, types: CustomTypesConfig, owner: QueryOwner, callback: QueryCallback) {
+    constructor(config: Partial<QueryConfig<unknown[]>> & { rowMode?: string }, values: unknown[] | undefined, types: CustomTypesConfig, owner: QueryOwner, callback: QueryCallback) {
         this.text = config.text;
         this.name = config.name;
         this.queryTimeout = config.query_timeout ? Number(config.query_timeout) : 0;
@@ -85,7 +93,7 @@ export class Query implements Operation {
         this.queryMode = config.queryMode;
         this.owner = owner;
         this.callback = callback;
-        this.result = new Result(this.rowMode);
+        this.result = this.empty();
     }
 
     /** The messages to send. `known` is the text this connection already
@@ -135,30 +143,47 @@ export class Query implements Operation {
         }
     }
 
+    private empty(): Result {
+        const result = new Result(this.rowMode);
+        if (this.rowMode === 'json') {
+            result.json = Buffer.from('[]');
+        }
+        return result;
+    }
+
     /** Several statements in one text give several results. */
     private nextResult(): void {
         if (this.result.command !== null) {
             if (this.results === null) {
                 this.results = [this.result];
             }
-            this.result = new Result(this.rowMode);
+            this.result = this.empty();
             this.results.push(this.result);
         }
     }
 
     fields(payload: Buffer): void {
         this.nextResult();
-        this.reader = new RowReader(payload, this.types, this.rowMode === 'array');
+        if (this.rowMode === 'json') {
+            this.json = new JsonReader(payload, this.types);
+            this.reader = this.json;
+        } else {
+            this.reader = new RowReader(payload, this.types, this.rowMode === 'array');
+        }
         this.result.fields = this.reader.fields;
     }
 
-    row(buf: Buffer, bytes: Uint8Array, start: number, _end: number): void {
+    row(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
         const reader = this.reader;
         if (reader === null || this.failure !== null || this.reported) {
             return;
         }
         try {
-            this.result.rows.push(reader.read(buf, bytes, start));
+            if (this.json !== null) {
+                this.json.add(buf, bytes, start, end);
+            } else {
+                this.result.rows.push(reader.read(buf, bytes, start));
+            }
         } catch (e) {
             this.failure = { error: e };
         }
@@ -166,6 +191,10 @@ export class Query implements Operation {
 
     complete(tag: string): void {
         this.nextResult();
+        if (this.json !== null) {
+            this.result.json = this.json.finish();
+            this.json = null;
+        }
         this.result.addCommandComplete(tag);
     }
 

@@ -2,9 +2,9 @@
 // (https://github.com/brianc/node-postgres, MIT); see client.ts.
 
 import { EventEmitter } from 'node:events';
-import { Client, ownStack, type QueryArrayResult, type QueryResult, type QueryResultRow } from './client';
+import { Client, ownStack, type QueryArrayResult, type QueryJsonResult, type QueryResult, type QueryResultRow } from './client';
 import type { PoolConfig } from './config';
-import type { QueryArrayConfig, QueryCallback, QueryConfig } from './query';
+import type { QueryArrayConfig, QueryJsonConfig, QueryCallback, QueryConfig } from './query';
 
 /** A client on loan. Give it back with `release()`; `release(error)` closes it. */
 export type PoolClient = Client;
@@ -353,6 +353,8 @@ export class Pool extends EventEmitter<PoolEvents> {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     query<R extends any[] = any[], I = any[]>(config: QueryArrayConfig<I>, values?: I): Promise<QueryArrayResult<R>>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    query<I = any[]>(config: QueryJsonConfig<I>, values?: I): Promise<QueryJsonResult>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     query<R extends QueryResultRow = any, I = any[]>(textOrConfig: string | QueryConfig<I>, values?: I): Promise<QueryResult<R>>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

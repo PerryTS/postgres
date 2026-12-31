@@ -71,6 +71,12 @@ with a `submit()` method). `copyStreams.both` and `cursor.end()` do not exist.
 3. Switch the least important service first and watch errors, connections and
    memory for a while.
 
+## Optional: rows as JSON
+
+After the switch, endpoints that only pass rows on can ask for
+`rowMode: 'json'` and send `result.json`; see the README. `pg` does not have
+this option, so leave it out until you no longer need the way back.
+
 ## What behaves better
 
 - A connection lost during a query stream makes the stream fail. The original

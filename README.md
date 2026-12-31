@@ -381,6 +381,28 @@ before the connection is free; `client.release(true)` drops it instead. When
 the connection is lost during a stream, the stream fails; the originals wait
 forever.
 
+### Rows as JSON
+
+For an endpoint that only passes rows on, `rowMode: 'json'` gives the JSON
+without building the rows first. **This is an addition; `pg` has no such
+option**, and going back to `pg` means changing these calls:
+
+```ts
+const { json } = await pool.query({ text: 'SELECT * FROM orders', rowMode: 'json' });
+response.setHeader('content-type', 'application/json');
+response.end(json); // a Buffer
+```
+
+The bytes are those of `JSON.stringify(result.rows)`, type parsers included;
+`rows` stays empty. CPU time of the client for 10,000 rows of 8 columns as
+bytes, divided by that of `pg` with `JSON.stringify` (CI, Linux):
+
+| | `JSON.stringify(rows)` | `rowMode: 'json'` |
+|---|---|---|
+| Node.js 24 | 0.69 - 0.71 | 0.16 - 0.18 |
+| Bun | 0.58 - 0.60 | 0.25 - 0.26 |
+| Perry 0.5.1665 | 0.71 - 0.74 | 0.18 - 0.19 |
+
 ### What differs from `pg`
 
 - Refused with an error, not ignored: `binary`, `stream`, `replication`,

@@ -74,6 +74,9 @@ jobs:
       - name: Cursors and streams
         if: ${{ !cancelled() }}
         run: $RUN tests-pg/streams.ts
+      - name: Rows as JSON
+        if: ${{ !cancelled() }}
+        run: $RUN tests-pg/json.ts
       - name: The driver's own API, server restarted
         if: ${{ !cancelled() }}
         env:

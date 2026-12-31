@@ -28,6 +28,12 @@ export interface FieldDef {
     format: string;
 }
 
+// `json` is merged in so that other results have no such property.
+export interface Result {
+    /** With `rowMode: 'json'`: the rows as JSON. */
+    json?: Buffer;
+}
+
 export class Result {
     command: string | null = null;
     rowCount: number | null = null;
@@ -72,10 +78,10 @@ function wholeNumber(s: string): number {
 // How a column is read. The built-in parsers have a direct path; a parser
 // the application set gets the text, as in pg.
 const READ_PARSER = 0;
-const READ_TEXT = 1;
-const READ_INTEGER = 2;
-const READ_BOOL = 3;
-const READ_DATE = 4;
+export const READ_TEXT = 1;
+export const READ_INTEGER = 2;
+export const READ_BOOL = 3;
+export const READ_DATE = 4;
 const READ_FLOAT = 5;
 
 function readerFor(parser: TypeParser): number {
@@ -129,8 +135,8 @@ function rowMaker(names: string[]): RowMaker | null {
 /** Turns the DataRow messages of one result into rows. */
 export class RowReader {
     readonly fields: FieldDef[] = [];
-    private readonly names: string[] = [];
-    private readonly kinds: number[] = [];
+    protected readonly names: string[] = [];
+    protected readonly kinds: number[] = [];
     private readonly parsers: TypeParser[] = [];
     private readonly asArray: boolean;
     private readonly maker: RowMaker | null;
@@ -237,7 +243,7 @@ export class RowReader {
         return row;
     }
 
-    private cell(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): unknown {
+    protected cell(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): unknown {
         switch (this.kinds[i]) {
             case READ_TEXT:
                 return this.text(i, buf, bytes, a, b);
@@ -280,11 +286,17 @@ export class RowReader {
 
     /** `YYYY-MM-DD`, then optionally ` HH:MM:SS[.ffffff]`, then optionally an
      *  offset. Anything else goes through the general parser. */
-    private date(buf: Buffer, bytes: Uint8Array, a: number, b: number): Date | number | null {
+    protected date(buf: Buffer, bytes: Uint8Array, a: number, b: number): Date | number | null {
+        const ms = this.moment(bytes, a, b);
+        return ms === ms ? new Date(ms) : parseDate(buf.toString('utf8', a, b));
+    }
+
+    /** Milliseconds since 1970, or NaN where the general parser is needed. */
+    protected moment(bytes: Uint8Array, a: number, b: number): number {
         const length = b - a;
         const year = length >= 10 ? number4(bytes, a) : 0;
         if (year < 100 || bytes[a + 4] !== 45 || bytes[a + 7] !== 45 || bytes[b - 1] === 67 /* BC */) {
-            return parseDate(buf.toString('utf8', a, b));
+            return NaN;
         }
         const month = number2(bytes, a + 5);
         const day = number2(bytes, a + 8);
@@ -294,10 +306,10 @@ export class RowReader {
                 this.localDayMs = new Date(year, month - 1, day).getTime();
                 this.localDay = key;
             }
-            return new Date(this.localDayMs);
+            return this.localDayMs;
         }
         if (length < 19 || bytes[a + 10] !== 32) {
-            return parseDate(buf.toString('utf8', a, b));
+            return NaN;
         }
         const hour = number2(bytes, a + 11);
         const minute = number2(bytes, a + 14);
@@ -316,7 +328,7 @@ export class RowReader {
             }
         }
         if (at >= b) {
-            return new Date(year, month - 1, day, hour, minute, second, ms);
+            return new Date(year, month - 1, day, hour, minute, second, ms).getTime();
         }
         let offset = number2(bytes, at + 1) * 3600;
         if (at + 6 <= b) {
@@ -332,7 +344,7 @@ export class RowReader {
             this.utcDayMs = utcMs(year, month, day);
             this.utcDay = key;
         }
-        return new Date(this.utcDayMs + (hour * 3600 + minute * 60 + second - offset) * 1000 + ms);
+        return this.utcDayMs + (hour * 3600 + minute * 60 + second - offset) * 1000 + ms;
     }
 }
 

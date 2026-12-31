@@ -9,6 +9,7 @@ export type {
     ClientEvents,
     Notification,
     QueryArrayResult,
+    QueryJsonResult,
     QueryResult,
     QueryResultBase,
     QueryResultRow,
@@ -20,7 +21,7 @@ export { DatabaseError } from './errors';
 export type { NoticeMessage } from './errors';
 export { Pool } from './pool';
 export type { PoolClient, PoolEvents, PoolOptions } from './pool';
-export type { QueryArrayConfig, QueryConfig } from './query';
+export type { QueryArrayConfig, QueryConfig, QueryJsonConfig } from './query';
 export { Result } from './result';
 export type { FieldDef } from './result';
 export { TypeOverrides } from './types';

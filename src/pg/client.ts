@@ -25,6 +25,7 @@ import {
     type Operation,
     type OperationSource,
     type QueryArrayConfig,
+    type QueryJsonConfig,
     type QueryCallback,
     type QueryConfig,
 } from './query';
@@ -48,6 +49,13 @@ export interface QueryResultRow {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface QueryResult<R extends QueryResultRow = any> extends QueryResultBase {
     rows: R[];
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface QueryJsonResult extends QueryResultBase {
+    /** The rows as JSON text in UTF-8, ready to be sent. */
+    json: Buffer;
+    rows: never[];
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -379,6 +387,8 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     query<T extends OperationSource>(source: T): T;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     query<R extends any[] = any[], I = any[]>(config: QueryArrayConfig<I>, values?: I): Promise<QueryArrayResult<R>>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    query<I = any[]>(config: QueryJsonConfig<I>, values?: I): Promise<QueryJsonResult>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     query<R extends QueryResultRow = any, I = any[]>(textOrConfig: string | QueryConfig<I>, values?: I): Promise<QueryResult<R>>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
