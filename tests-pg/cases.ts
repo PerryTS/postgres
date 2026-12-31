@@ -359,7 +359,12 @@ export async function compare(D: Any, group: string): Promise<void> {
         }));
         await step('50 at once', async () => (await Promise.all(Array.from({ length: 50 }, (_x, i) => p.query('select $1::int as a', [i])))).map((r: Any) => r.rows[0].a).join());
         await step('counts after', async () => [p.totalCount, p.idleCount, p.waitingCount].join());
-        await step('events', async () => events.slice(0, 12).join());
+        await step('events', async () => {
+            // 'remove' comes when the socket has closed, before or after what others do meanwhile.
+            await sleep(50);
+            const removed = events.filter((e) => e === 'remove').length;
+            return events.filter((e) => e !== 'remove').slice(0, 11).join() + ' removed ' + removed;
+        });
         await step('settings', async () => show((await p.query("select current_setting('application_name') as a")).rows));
         await step('end', async () => show(await p.end()));
         await step('counts after end', async () => [p.totalCount, p.idleCount, p.waitingCount, p.ending, p.ended].join());
