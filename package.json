@@ -40,7 +40,12 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["src/", "dist/", "README.md", "LICENSE"],
+  "files": [
+    "src/",
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc && node scripts/fix-esm-imports.mjs",
     "test": "bun test",
@@ -53,6 +58,7 @@
   "devDependencies": {
     "@types/bun": "latest",
     "@types/node": "latest",
+    "pg": "^8.23.1",
     "tsx": "^4.21.0",
     "typescript": "^5.4"
   }

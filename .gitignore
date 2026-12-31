@@ -3,3 +3,6 @@ node_modules/
 _perry_failed_stubs.o
 /tmp/
 /dist/
+/.tmp-pg/
+/tests-pg/out/
+package-lock.json

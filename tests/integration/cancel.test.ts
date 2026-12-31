@@ -36,6 +36,8 @@ test('conn.cancel() aborts an in-flight pg_sleep with SQLSTATE 57014', async () 
 
     const started = Date.now();
     const queryPromise = conn.query('SELECT pg_sleep(3)');
+    // The rejection may arrive before conn.cancel() resolves; without a handler by then, bun fails the test.
+    queryPromise.catch(() => {});
     // Give the server time to register the statement, then cancel.
     await new Promise((r) => setTimeout(r, 100));
     await conn.cancel();
