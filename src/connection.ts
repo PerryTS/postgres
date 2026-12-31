@@ -958,7 +958,9 @@ function handleAuth(id: number, auth: AuthenticationRequest): void {
     }
     if (auth.kind === 'sasl') {
         if (st.opts.password === undefined) {
-            failStartup(id, new Error('server requires SCRAM password but none provided'));
+            failStartup(id, new Error(st.hooks !== null
+                ? 'SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string'
+                : 'server requires SCRAM password but none provided'));
             st.sock.destroy();
             return;
         }
