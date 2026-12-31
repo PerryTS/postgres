@@ -58,7 +58,6 @@ jobs:
           --health-retries 30
     env:
       TEST_DATABASE_URL: postgres://postgres:${{ github.run_id }}@127.0.0.1:5432/postgres
-      PG_RESTART_CMD: docker restart ${{ job.services.postgres.id }}
       RUNTIME: ${{ matrix.runtime == 'bun' && 'bun' || 'node' }}
       RUN: ${{ matrix.runtime == 'bun' && 'bun' || 'node --import tsx' }}
     steps:
@@ -74,10 +73,14 @@ jobs:
         run: $RUN tests-pg/core.ts
       - name: The driver's own API, server restarted
         if: ${{ !cancelled() }}
+        env:
+          PG_RESTART_CMD: docker restart ${{ job.services.postgres.id }}
         run: $RUN tests-pg/core.ts restart
       - name: Every answer against pg
         if: ${{ !cancelled() }}
         run: node tests-pg/compare.mjs --runtime $RUNTIME
       - name: Every answer against pg, server restarted
         if: ${{ !cancelled() }}
+        env:
+          PG_RESTART_CMD: docker restart ${{ job.services.postgres.id }}
         run: node tests-pg/compare.mjs --runtime $RUNTIME restart
