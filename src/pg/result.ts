@@ -4,7 +4,7 @@
 // nothing but the row itself is allocated.
 
 import { decodeRowDescription } from '../protocol/decoder';
-import { isNodeLike } from '../transport/net-socket';
+import { isPerry } from '../transport/net-socket';
 import {
     getTypeParser,
     parseBigInteger,
@@ -99,7 +99,7 @@ const ROW_MAKERS = new Map<string, RowMaker | null>();
  * compiled by Perry, which would interpret it.
  */
 function rowMaker(names: string[]): RowMaker | null {
-    if (!isNodeLike()) {
+    if (isPerry()) {
         return null;
     }
     const key = names.join('\0'); // a name cannot hold a zero byte

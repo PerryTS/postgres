@@ -354,8 +354,6 @@ What differs from `pg`:
   (use `types.setTypeParser(20, ...)`). There is no `pg.native`.
 - `?ssl=false` in a URL means no TLS. `pg` takes the word for a true value.
 - `COPY ... FROM STDIN` sent with parameters fails; `pg` never answers.
-- Compiled by Perry, TLS options other than `rejectUnauthorized` (`ca`,
-  `cert`, `key`, ...) are refused when connecting.
 
 ## Architecture
 

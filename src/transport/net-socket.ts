@@ -59,6 +59,12 @@ export function isNodeLike(): boolean {
         && typeof g.process.versions.node === 'string';
 }
 
+/** A program compiled by Perry, also when it presents itself as Node. */
+export function isPerry(): boolean {
+    const g = globalThis as { process?: { versions?: { perry?: string } } };
+    return !isNodeLike() || typeof (g.process as { versions: { perry?: string } }).versions.perry === 'string';
+}
+
 /**
  * Open a plain TCP socket. Returns immediately — `'connect'` fires
  * asynchronously once the handshake completes.
