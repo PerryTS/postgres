@@ -319,7 +319,9 @@ registerType<{ x: number; y: number }>(POINT_OID, {
 ## Using it in place of `pg`
 
 `@perryts/postgres/pg` has the API and the answers of
-[node-postgres](https://node-postgres.com) (`pg` 8.x). Change the import:
+[node-postgres](https://node-postgres.com) (`pg` 8.x). Change the import; the
+[guide to replacing `pg`](docs/replacing-pg.md) has the steps and what to check
+first:
 
 ```ts
 import { Pool } from '@perryts/postgres/pg';      // was: from 'pg'
@@ -380,7 +382,6 @@ the connection is lost during a stream, the stream fails; the originals wait
 forever.
 
 ### What differs from `pg`
-
 
 - Refused with an error, not ignored: `binary`, `stream`, `replication`,
   `enableChannelBinding`, `sslnegotiation=direct`, a `client_encoding` other
