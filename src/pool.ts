@@ -47,6 +47,8 @@ export class Pool {
     private readonly acquireTimeoutMs: number;
 
     private open = 0;              // total currently-open connections
+    /** Every connection this pool opened that has not closed yet. */
+    private members: Connection[] = [];
     private idle: IdleEntry[] = [];
     private waiting: Waiter[] = [];
     private closed = false;
@@ -102,22 +104,21 @@ export class Pool {
         if (this.closed) {
             throw new Error('Pool: closed');
         }
-        // Fast path: an idle connection is waiting.
-        const entry = this.idle.shift();
-        if (entry !== undefined) {
+        // Fast path: an idle connection is waiting. One the server has given
+        // up on may still be listed until its 'close' event arrives.
+        let entry = this.idle.shift();
+        while (entry !== undefined) {
             if (entry.idleTimer !== null) {
                 clearTimeout(entry.idleTimer);
             }
-            return entry.conn;
+            if (entry.conn.isOpen()) {
+                return entry.conn;
+            }
+            this.forget(entry.conn);
+            entry = this.idle.shift();
         }
         if (this.open < this.max) {
-            this.open += 1;
-            try {
-                return await connect(this.opts);
-            } catch (e) {
-                this.open -= 1;
-                throw e;
-            }
+            return this.openConnection();
         }
         // Pool is full — queue until a release or timeout.
         return new Promise<Connection>((resolve, reject) => {
@@ -135,17 +136,79 @@ export class Pool {
         });
     }
 
+    /** Open a connection and count it until it closes, for whatever reason. */
+    private async openConnection(): Promise<Connection> {
+        this.open += 1;
+        let conn: Connection;
+        try {
+            conn = await connect(this.opts);
+        } catch (e) {
+            this.open -= 1;
+            this.serveWaiters();
+            throw e;
+        }
+        this.members.push(conn);
+        conn.on('close', () => this.forget(conn));
+        return conn;
+    }
+
+    /** Take a closed connection out of the pool; its place goes to whoever waits. */
+    private forget(conn: Connection): void {
+        const at = this.members.indexOf(conn);
+        if (at < 0) {
+            return;
+        }
+        this.members.splice(at, 1);
+        this.open -= 1;
+        for (let i = 0; i < this.idle.length; i++) {
+            const entry = this.idle[i];
+            if (entry.conn === conn) {
+                if (entry.idleTimer !== null) {
+                    clearTimeout(entry.idleTimer);
+                }
+                this.idle.splice(i, 1);
+                break;
+            }
+        }
+        this.serveWaiters();
+    }
+
+    /** Open connections for waiting callers while there is room. */
+    private serveWaiters(): void {
+        while (!this.closed && this.open < this.max) {
+            const waiter = this.waiting.shift();
+            if (waiter === undefined) {
+                return;
+            }
+            clearTimeout(waiter.timer);
+            this.openConnection().then(
+                (conn) => waiter.resolve(conn),
+                (e) => waiter.reject(e as Error)
+            );
+        }
+    }
+
     /**
      * Return a connection to the pool. If other callers are waiting, the
      * connection is handed directly to the oldest waiter; otherwise it
-     * joins the idle set with an idle-timeout watchdog.
+     * joins the idle set with an idle-timeout watchdog. A connection that
+     * died while it was out is dropped, and a new one takes its place.
      */
     release(conn: Connection): void {
+        if (!conn.isOpen()) {
+            this.forget(conn);
+            return;
+        }
         if (this.closed) {
             // Pool shut down while this conn was out; just close it.
             conn.close().catch(() => {});
-            this.open -= 1;
+            this.forget(conn);
             return;
+        }
+        for (let i = 0; i < this.idle.length; i++) {
+            if (this.idle[i].conn === conn) {
+                return; // released twice
+            }
         }
         const waiter = this.waiting.shift();
         if (waiter !== undefined) {
@@ -171,7 +234,7 @@ export class Pool {
         }
         this.idle.splice(idx, 1);
         entry.conn.close().catch(() => {});
-        this.open -= 1;
+        this.forget(entry.conn);
     }
 
     /** Close every connection (idle + in-flight). Resolves when the pool
@@ -191,7 +254,7 @@ export class Pool {
                 if (entry.idleTimer !== null) {
                     clearTimeout(entry.idleTimer);
                 }
-                this.open -= 1;
+                this.forget(entry.conn);
                 return entry.conn.close().catch(() => {});
             })
         );

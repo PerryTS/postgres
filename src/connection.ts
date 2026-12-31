@@ -206,6 +206,10 @@ interface ConnState {
     paramHandlers: Array<(k: string, v: string) => void>;
     errorHandlers: Array<(e: Error) => void>;
     notificationHandlers: Array<(n: Notification) => void>;
+    closeHandlers: Array<() => void>;
+    /** The server or the socket reported a failure this connection cannot
+     *  survive; the 'close' event is still on its way. */
+    broken: boolean;
     connection: Connection;
     /** SCRAM-SHA-256 state once AuthenticationSASL arrives. */
     scram: ScramState | null;
@@ -315,6 +319,16 @@ export class Connection {
         }
     }
 
+    /**
+     * False once the connection is closed, or is known to be about to close
+     * (a FATAL error from the server, a socket error). Such a connection
+     * never becomes usable again.
+     */
+    isOpen(): boolean {
+        const st = CONN_STATES.get(this._id);
+        return st !== undefined && !st.broken && st.status !== 'closed';
+    }
+
     /** Clean shutdown. Sends Terminate ('X'), then closes the socket. */
     close(): Promise<void> {
         return closeConnection(this._id);
@@ -343,6 +357,8 @@ export class Connection {
     on(event: 'parameter', cb: (k: string, v: string) => void): void;
     on(event: 'error', cb: (e: Error) => void): void;
     on(event: 'notification', cb: (n: Notification) => void): void;
+    /** Fires once, however the connection ended: `close()`, the server, the network. */
+    on(event: 'close', cb: () => void): void;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     on(event: string, cb: (...args: any[]) => void): void {
         const st = CONN_STATES.get(this._id);
@@ -357,6 +373,8 @@ export class Connection {
             st.errorHandlers.push(cb as (e: Error) => void);
         } else if (event === 'notification') {
             st.notificationHandlers.push(cb as (n: Notification) => void);
+        } else if (event === 'close') {
+            st.closeHandlers.push(cb as () => void);
         }
     }
 }
@@ -420,6 +438,8 @@ export function connect(
             paramHandlers: [],
             errorHandlers: [],
             notificationHandlers: [],
+            closeHandlers: [],
+            broken: false,
             connection: conn,
             scram: null,
             dataListener: dataListener,
@@ -633,6 +653,7 @@ function onSocketError(id: number, err: Error | string): void {
     failStartup(id, asError);
     const st = CONN_STATES.get(id);
     if (st !== undefined) {
+        st.broken = true;
         for (let i = 0; i < st.errorHandlers.length; i++) {
             st.errorHandlers[i](asError);
         }
@@ -665,6 +686,9 @@ function onSocketClose(id: number): void {
         rj(err);
     }
     CONN_STATES.delete(id);
+    for (let i = 0; i < st.closeHandlers.length; i++) {
+        st.closeHandlers[i]();
+    }
 }
 
 // ─── Frame dispatch ──────────────────────────────────────────────────────────
@@ -1125,6 +1149,11 @@ function handleErrorResponse(id: number, payload: Buffer): void {
         return;
     }
     const err = parsePgError(payload);
+    const severity = err.severityNonLocalized !== undefined ? err.severityNonLocalized : err.severity;
+    if (severity === 'FATAL' || severity === 'PANIC') {
+        // The server closes the connection right after this message.
+        st.broken = true;
+    }
     if (st.pending !== null) {
         st.pending.error = err;
         // Don't reject yet — we still need to wait for ReadyForQuery, which
