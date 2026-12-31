@@ -22,7 +22,6 @@ import {
     BACKEND_READY_FOR_QUERY,
     BACKEND_ROW_DESCRIPTION,
 } from './protocol/messages';
-import { FrameView } from './protocol/framing';
 import { MessageReader } from './protocol/reader';
 import {
     writeBind,
@@ -65,9 +64,9 @@ import {
     BACKEND_PARSE_COMPLETE,
     BACKEND_PORTAL_SUSPENDED,
 } from './protocol/messages';
-import { PgError, parsePgError } from './error';
+import { PgError, decodeErrorFields, type PgErrorFields } from './error';
 import { parsePgNotice, PgNotice } from './notice';
-import { openSocket, isNodeLike, Socket } from './transport/net-socket';
+import { openSocket, isNodeLike, tuneSocket, Socket } from './transport/net-socket';
 import { upgradeToTls } from './transport/upgrade-tls';
 import { computeMD5Password } from './auth/md5';
 import { scramContinue, scramInit, scramVerifyServerFinal, ScramState } from './auth/scram';
@@ -107,7 +106,16 @@ export interface ConnectOptions {
      *   - `verify-full` — encrypt and verify chain + hostname.
      * Default when `ssl` is omitted: no TLS (`disable`-like).
      */
-    ssl?: { mode: 'disable' | 'require' | 'verify-ca' | 'verify-full' };
+    ssl?: {
+        mode: 'disable' | 'require' | 'verify-ca' | 'verify-full';
+        /** Further options for `tls.connect` (`ca`, `cert`, `key`,
+         *  `servername`, ...). Node.js and Bun only; a program compiled by
+         *  Perry refuses to connect rather than ignore them. */
+        tls?: Record<string, unknown>;
+    };
+    /** TCP keep-alive: true, or the idle time in milliseconds before the
+     *  first probe. Off by default. */
+    keepAlive?: boolean | number;
     /**
      * How aggressively the driver decodes Postgres values into typed
      * JS wrappers:
@@ -188,9 +196,37 @@ interface PendingQuery {
     rowsRaw: RawRow[];
     commandTag: string;
     rowCount: number;
-    error: PgError | null;
+    error: Error | null;
     /** Sent with Parse / Bind / Execute / Sync rather than Query. */
     extended: boolean;
+}
+
+/**
+ * Receives one query's messages as they arrive, for callers that build
+ * their own result (the pg-compatible client). Not part of the public API.
+ */
+export interface QuerySink {
+    /** Sent as Parse/Bind/Execute/Sync rather than as a simple query. */
+    readonly extended: boolean;
+    parsed(): void;
+    /** RowDescription payload. */
+    fields(payload: Buffer): void;
+    /** DataRow payload: `buf[start..end)`; `bytes` is the same memory. */
+    row(buf: Buffer, bytes: Uint8Array, start: number, end: number): void;
+    complete(tag: string): void;
+    /** The server rejected the query. `ready` still follows, unless the
+     *  error closes the connection. */
+    error(err: Error): void;
+    /** ReadyForQuery: this query is over and the next one may be sent. */
+    ready(txnStatus: TxnStatus): void;
+}
+
+/** How `startConnection` reports. Not part of the public API. */
+export interface ConnectionHooks {
+    ready(txnStatus: TxnStatus): void;
+    failed(err: Error): void;
+    makeError(fields: PgErrorFields, length: number): Error;
+    makeNotice(payload: Buffer): unknown;
 }
 
 /** A query waiting for its turn. Postgres answers one at a time, so the
@@ -201,7 +237,7 @@ interface QueuedQuery {
 }
 
 interface StartupGate {
-    resolve: (c: Connection) => void;
+    resolve: () => void;
     reject: (e: Error) => void;
     settled: boolean;
 }
@@ -221,6 +257,9 @@ interface ConnState {
     txnStatus: TxnStatus;
     startupGate: StartupGate | null;
     pending: PendingQuery | null;
+    /** Set while a query of `sendRaw` runs; `pending` is null then. */
+    sink: QuerySink | null;
+    hooks: ConnectionHooks | null;
     queue: QueuedQuery[];
     noticeHandlers: Array<(n: PgNotice) => void>;
     paramHandlers: Array<(k: string, v: string) => void>;
@@ -433,82 +472,149 @@ export function connect(
             ? (input as ConnectOptions)
             : resolveConnectOptions(input);
     return new Promise<Connection>((resolve, reject) => {
-        const id = NEXT_CONN_ID;
-        NEXT_CONN_ID += 1;
-
-        const sock = openSocket(opts.host, opts.port);
-        const conn = new Connection(id);
-
-        const dataListener = (chunk: Buffer): void => {
-            onSocketData(id, chunk);
-        };
-        const state: ConnState = {
-            id: id,
-            sock: sock,
-            opts: opts,
-            reader: new MessageReader(),
-            status: 'connecting',
-            backendPid: 0,
-            secretKey: 0,
-            paramStatus: new Map<string, string>(),
-            txnStatus: 'idle',
-            startupGate: { resolve: resolve, reject: reject, settled: false },
-            pending: null,
-            queue: [],
-            noticeHandlers: [],
-            paramHandlers: [],
-            errorHandlers: [],
-            notificationHandlers: [],
-            closeHandlers: [],
-            broken: false,
-            connection: conn,
-            scram: null,
-            dataListener: dataListener,
-        };
-        CONN_STATES.set(id, state);
-
-        const connectTimeoutMs = opts.connectTimeoutMs !== undefined ? opts.connectTimeoutMs : 10000;
-        let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
-        if (connectTimeoutMs > 0) {
-            handshakeTimer = setTimeout(() => {
-                failStartup(id, new Error('connection timeout after ' + connectTimeoutMs + 'ms'));
-                // Nobody will use it any more; don't keep the socket open.
-                sock.destroy();
-            }, connectTimeoutMs);
-        }
-        const clearHandshakeTimer = (): void => {
-            if (handshakeTimer !== null) {
-                clearTimeout(handshakeTimer);
-                handshakeTimer = null;
-            }
-        };
-
-        // Per Perry AOT, these callbacks don't touch `this`; they look up
-        // state by id from the module-level map.
-        sock.on('connect', () => {
-            onSocketConnect(id);
+        // Filled in before any callback can run: sockets report later.
+        const holder: { conn: Connection | null } = { conn: null };
+        holder.conn = openConnection(opts, null, {
+            resolve: () => { resolve(holder.conn as Connection); },
+            reject: reject,
+            settled: false,
         });
-        sock.on('data', dataListener);
-        sock.on('error', (err: Error | string) => {
-            clearHandshakeTimer();
-            onSocketError(id, err);
-        });
-        sock.on('close', () => {
-            clearHandshakeTimer();
-            onSocketClose(id);
-        });
-        // Clear the timer as soon as startup settles either way.
-        const origResolve = state.startupGate!.resolve;
-        const origReject = state.startupGate!.reject;
-        state.startupGate!.resolve = (c: Connection) => {
-            clearHandshakeTimer();
-            origResolve(c);
-        };
-        state.startupGate!.reject = (e: Error) => {
-            clearHandshakeTimer();
-            origReject(e);
-        };
     });
+}
+
+/**
+ * Open a connection for a caller that handles raw messages (see
+ * `QuerySink`). Returns at once; `hooks.ready` or `hooks.failed` follows.
+ * Not part of the public API.
+ */
+export function startConnection(opts: ConnectOptions, hooks: ConnectionHooks): Connection {
+    return openConnection(opts, hooks, {
+        resolve: () => {},
+        reject: (e: Error) => { hooks.failed(e); },
+        settled: false,
+    });
+}
+
+/** Send prepared messages; the answers go to `sink`. The caller waits for
+ *  `sink.ready` before it sends the next query. Not part of the public API. */
+export function sendRaw(conn: Connection, bytes: Buffer, sink: QuerySink): void {
+    const st = CONN_STATES.get(conn._stateId());
+    if (st === undefined || st.status !== 'ready') {
+        throw new Error('connection not ready');
+    }
+    st.status = 'querying';
+    st.sink = sink;
+    st.sock.write(bytes);
+}
+
+/** Drop the connection without a goodbye. `err`, if any, is reported as a
+ *  socket error would be. Not part of the public API. */
+export function destroyConnection(conn: Connection, err: Error | null): void {
+    const id = conn._stateId();
+    const st = CONN_STATES.get(id);
+    if (st === undefined) {
+        return;
+    }
+    if (err !== null) {
+        onSocketError(id, err);
+    }
+    st.broken = true;
+    st.sock.destroy();
+}
+
+/** Keep the process alive for this connection, or not. Not part of the public API. */
+export function refConnection(conn: Connection, keep: boolean): void {
+    const st = CONN_STATES.get(conn._stateId());
+    if (st === undefined) {
+        return;
+    }
+    const sock = st.sock as unknown as { ref?: () => void; unref?: () => void };
+    if (keep && typeof sock.ref === 'function') {
+        sock.ref();
+    } else if (!keep && typeof sock.unref === 'function') {
+        sock.unref();
+    }
+}
+
+/** Shared by both ways to connect. */
+function openConnection(opts: ConnectOptions, hooks: ConnectionHooks | null, gate: StartupGate): Connection {
+    const id = NEXT_CONN_ID;
+    NEXT_CONN_ID += 1;
+
+    const sock = openSocket(opts.host, opts.port);
+    const conn = new Connection(id);
+
+    const dataListener = (chunk: Buffer): void => {
+        onSocketData(id, chunk);
+    };
+    const connectTimeoutMs = opts.connectTimeoutMs !== undefined ? opts.connectTimeoutMs : 10000;
+    let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+    if (connectTimeoutMs > 0) {
+        handshakeTimer = setTimeout(() => {
+            failStartup(id, new Error('connection timeout after ' + connectTimeoutMs + 'ms'));
+            // Nobody will use it any more; don't keep the socket open.
+            sock.destroy();
+        }, connectTimeoutMs);
+    }
+    const clearHandshakeTimer = (): void => {
+        if (handshakeTimer !== null) {
+            clearTimeout(handshakeTimer);
+            handshakeTimer = null;
+        }
+    };
+    const state: ConnState = {
+        id: id,
+        sock: sock,
+        opts: opts,
+        reader: new MessageReader(),
+        status: 'connecting',
+        backendPid: 0,
+        secretKey: 0,
+        paramStatus: new Map<string, string>(),
+        txnStatus: 'idle',
+        // Clear the timer as soon as startup settles either way.
+        startupGate: {
+            resolve: () => {
+                clearHandshakeTimer();
+                gate.resolve();
+            },
+            reject: (e: Error) => {
+                clearHandshakeTimer();
+                gate.reject(e);
+            },
+            settled: false,
+        },
+        pending: null,
+        sink: null,
+        hooks: hooks,
+        queue: [],
+        noticeHandlers: [],
+        paramHandlers: [],
+        errorHandlers: [],
+        notificationHandlers: [],
+        closeHandlers: [],
+        broken: false,
+        connection: conn,
+        scram: null,
+        dataListener: dataListener,
+    };
+    CONN_STATES.set(id, state);
+
+    // Per Perry AOT, these callbacks don't touch `this`; they look up
+    // state by id from the module-level map.
+    sock.on('connect', () => {
+        onSocketConnect(id);
+    });
+    sock.on('data', dataListener);
+    sock.on('error', (err: Error | string) => {
+        clearHandshakeTimer();
+        onSocketError(id, err);
+    });
+    sock.on('close', () => {
+        clearHandshakeTimer();
+        onSocketClose(id);
+    });
+    return conn;
 }
 
 // ─── Socket event handlers (module-level per Perry constraints) ──────────────
@@ -518,6 +624,7 @@ function onSocketConnect(id: number): void {
     if (st === undefined) {
         return;
     }
+    tuneSocket(st.sock, st.opts.keepAlive);
     if (st.opts.ssl !== undefined && st.opts.ssl.mode !== 'disable') {
         // Postgres negotiates TLS mid-stream: send SSLRequest on plain TCP,
         // read one byte ('S' or 'N'), then upgrade if 'S'.
@@ -569,10 +676,19 @@ function onSocketData(id: number, chunk: Buffer): void {
         handleSSLNegotiationByte(id, chunk);
         return;
     }
-    const frames = st.reader.feed(chunk);
-    for (let i = 0; i < frames.length; i++) {
-        handleFrame(id, frames[i]);
-    }
+    st.reader.read(chunk, (buf: Buffer, bytes: Uint8Array, type: number, start: number, end: number): boolean => {
+        if (type === BACKEND_DATA_ROW) {
+            // By far the most frequent message; skip the dispatch below.
+            if (st.sink !== null) {
+                st.sink.row(buf, bytes, start, end);
+            } else if (st.pending !== null) {
+                st.pending.rowsRaw.push(decodeDataRow(buf.subarray(start, end)));
+            }
+            return true;
+        }
+        handleMessage(id, type, buf.subarray(start, end));
+        return st.status !== 'closed';
+    });
 }
 
 /**
@@ -624,7 +740,9 @@ function handleSSLNegotiationByte(id: number, chunk: Buffer): void {
         // we only reach this code path when ssl was requested, so always fail.
         const mode = st.opts.ssl !== undefined ? st.opts.ssl.mode : 'disable';
         const err = new Error(
-            "server does not support SSL but sslmode='" + mode + "'"
+            st.hooks !== null
+                ? 'The server does not support SSL connections'
+                : "server does not support SSL but sslmode='" + mode + "'"
         );
         failStartup(id, err);
         st.sock.destroy();
@@ -647,7 +765,11 @@ async function runUpgrade(id: number, host: string, verify: boolean): Promise<vo
         return;
     }
     try {
-        const newSock: Socket = await upgradeToTls(st.sock, { servername: host, verify: verify });
+        const newSock: Socket = await upgradeToTls(st.sock, {
+            servername: host,
+            verify: verify,
+            tls: st.opts.ssl !== undefined ? st.opts.ssl.tls : undefined,
+        });
         onUpgradeComplete(id, newSock);
     } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
@@ -690,10 +812,11 @@ function onSocketError(id: number, err: Error | string): void {
     const st = CONN_STATES.get(id);
     if (st !== undefined) {
         st.broken = true;
+        // The queries first: an error handler may throw.
+        rejectAll(st, asError);
         for (let i = 0; i < st.errorHandlers.length; i++) {
             st.errorHandlers[i](asError);
         }
-        rejectAll(st, asError);
     }
 }
 
@@ -721,9 +844,8 @@ function onSocketClose(id: number): void {
     if (st === undefined) {
         return;
     }
-    if (st.status !== 'closed') {
-        st.status = 'closed';
-    }
+    st.status = 'closed';
+    st.sink = null;
     // Surface as an error to anyone waiting on startup or a query.
     const err = new Error('connection closed');
     failStartup(id, err);
@@ -737,26 +859,38 @@ function onSocketClose(id: number): void {
 // ─── Frame dispatch ──────────────────────────────────────────────────────────
 
 
-function handleFrame(id: number, frame: FrameView): void {
+function handleMessage(id: number, t: number, payload: Buffer): void {
     const st = CONN_STATES.get(id);
     if (st === undefined) {
         return;
     }
-    const t = frame.type;
+    const sink = st.sink;
+    if (sink !== null) {
+        if (t === BACKEND_PARSE_COMPLETE) {
+            sink.parsed();
+            return;
+        }
+        if (t === BACKEND_ROW_DESCRIPTION) {
+            sink.fields(payload);
+            return;
+        }
+        if (t === BACKEND_COMMAND_COMPLETE) {
+            sink.complete(decodeCommandComplete(payload).tag);
+            return;
+        }
+    }
     if (t === BACKEND_AUTH) {
-        handleAuth(id, decodeAuthentication(frame.payload));
+        handleAuth(id, decodeAuthentication(payload));
     } else if (t === BACKEND_BACKEND_KEY_DATA) {
-        handleBackendKeyData(id, decodeBackendKeyData(frame.payload));
+        handleBackendKeyData(id, decodeBackendKeyData(payload));
     } else if (t === BACKEND_PARAMETER_STATUS) {
-        handleParameterStatus(id, frame.payload);
+        handleParameterStatus(id, payload);
     } else if (t === BACKEND_READY_FOR_QUERY) {
-        handleReadyForQuery(id, frame.payload);
+        handleReadyForQuery(id, payload);
     } else if (t === BACKEND_ROW_DESCRIPTION) {
-        handleRowDescription(id, frame.payload);
-    } else if (t === BACKEND_DATA_ROW) {
-        handleDataRow(id, frame.payload);
+        handleRowDescription(id, payload);
     } else if (t === BACKEND_COMMAND_COMPLETE) {
-        handleCommandComplete(id, frame.payload);
+        handleCommandComplete(id, payload);
     } else if (t === BACKEND_EMPTY_QUERY_RESPONSE) {
         handleEmptyQuery(id);
     } else if (
@@ -776,16 +910,16 @@ function handleFrame(id: number, frame: FrameView): void {
         // COPY ... FROM STDIN: this driver has no data to send. Say so, or
         // the server waits forever; it answers with an error.
         st.sock.write(writeCopyFail('No source stream defined'));
-        if (st.pending !== null && st.pending.extended) {
+        if ((st.sink !== null && st.sink.extended) || (st.pending !== null && st.pending.extended)) {
             // The Sync sent with the query was ignored while copying.
             st.sock.write(writeSync());
         }
     } else if (t === BACKEND_ERROR_RESPONSE) {
-        handleErrorResponse(id, frame.payload);
+        handleErrorResponse(id, payload);
     } else if (t === BACKEND_NOTICE_RESPONSE) {
-        handleNoticeResponse(id, frame.payload);
+        handleNoticeResponse(id, payload);
     } else if (t === BACKEND_NOTIFICATION) {
-        handleNotification(id, frame.payload);
+        handleNotification(id, payload);
     }
     // Unrecognized message types are ignored — forward-compat with future
     // Postgres versions that add new response types.
@@ -920,9 +1054,19 @@ function handleReadyForQuery(id: number, payload: Buffer): void {
             // pattern across the rest of this file.
             const rs = st.startupGate.resolve;
             st.startupGate = null;
-            rs(st.connection);
+            rs();
+        }
+        if (st.hooks !== null) {
+            st.hooks.ready(st.txnStatus);
         }
         sendNext(st);
+        return;
+    }
+    if (st.sink !== null) {
+        const sink = st.sink;
+        st.sink = null;
+        st.status = 'ready';
+        sink.ready(st.txnStatus);
         return;
     }
     if (st.status === 'querying' && st.pending !== null) {
@@ -1191,14 +1335,6 @@ function handleRowDescription(id: number, payload: Buffer): void {
     st.pending.fields = decodeRowDescription(payload);
 }
 
-function handleDataRow(id: number, payload: Buffer): void {
-    const st = CONN_STATES.get(id);
-    if (st === undefined || st.pending === null) {
-        return;
-    }
-    st.pending.rowsRaw.push(decodeDataRow(payload));
-}
-
 function handleCommandComplete(id: number, payload: Buffer): void {
     const st = CONN_STATES.get(id);
     if (st === undefined || st.pending === null) {
@@ -1223,11 +1359,18 @@ function handleErrorResponse(id: number, payload: Buffer): void {
     if (st === undefined) {
         return;
     }
-    const err = parsePgError(payload);
-    const severity = err.severityNonLocalized !== undefined ? err.severityNonLocalized : err.severity;
+    const fields = decodeErrorFields(payload);
+    const err: Error = st.hooks !== null
+        ? st.hooks.makeError(fields, payload.length + 4)
+        : new PgError(fields);
+    const severity = fields.severityNonLocalized !== undefined ? fields.severityNonLocalized : fields.severity;
     if (severity === 'FATAL' || severity === 'PANIC') {
         // The server closes the connection right after this message.
         st.broken = true;
+    }
+    if (st.sink !== null) {
+        st.sink.error(err);
+        return;
     }
     if (st.pending !== null) {
         st.pending.error = err;
@@ -1252,7 +1395,7 @@ function handleNoticeResponse(id: number, payload: Buffer): void {
     if (st === undefined) {
         return;
     }
-    const notice = parsePgNotice(payload);
+    const notice = st.hooks !== null ? st.hooks.makeNotice(payload) as PgNotice : parsePgNotice(payload);
     for (let i = 0; i < st.noticeHandlers.length; i++) {
         st.noticeHandlers[i](notice);
     }

@@ -7,3 +7,12 @@ test('Node loads the built package by its name', async () => {
     assert.equal(typeof pg.createPool, 'function');
     assert.equal(typeof pg.connect, 'function');
 });
+
+test('the pg-compatible entry, imported and required', async () => {
+    const pg = await import('@perryts/postgres/pg');
+    assert.equal(pg.default.Pool, pg.Pool);
+    assert.equal(pg.types.getTypeParser(20)('9007199254740993'), '9007199254740993');
+    const { createRequire } = await import('node:module');
+    const required = createRequire(import.meta.url)('@perryts/postgres/pg');
+    assert.equal(required.Pool, pg.Pool);
+});

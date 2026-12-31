@@ -33,7 +33,13 @@ function showError(e: Any): string {
     const parts: string[] = [];
     for (let i = 0; i < ERROR_FIELDS.length; i++) {
         const v = e[ERROR_FIELDS[i]];
-        if (v !== undefined && !(ERROR_FIELDS[i] === 'name' && v === 'Error')) parts.push(ERROR_FIELDS[i] + '=' + v);
+        if (typeof v === 'number' && ERROR_FIELDS[i] === 'column') continue; // Bun: a position in the source
+        // The number in the name of the temporary schema counts in the length.
+        if (ERROR_FIELDS[i] === 'length' && String(e.schema).startsWith('pg_temp_')) {
+            parts.push('length=' + (v - String(e.schema).length));
+            continue;
+        }
+        if (v !== undefined && !(ERROR_FIELDS[i] === 'name' && v === 'Error')) parts.push(ERROR_FIELDS[i] + '=' + String(v).replace(/^pg_temp_\d+$/, 'pg_temp_N'));
     }
     // JavaScript engines word their own errors differently; the class is what matters.
     const message = e instanceof SyntaxError ? 'SyntaxError' : e.message;
@@ -219,6 +225,12 @@ export async function compare(D: Any, group: string): Promise<void> {
         await v('copy from stdin', 'copy t from stdin');
         await v('copy to stdout', 'copy (select 1) to stdout');
         await v('after copy', 'select 1 as a');
+        // One 'ready' too many after a refused COPY would end the next query early.
+        // (Simple queries only: with parameters, pg itself never comes back from this.)
+        for (let i = 0; i < 20; i++) {
+            await p.query('copy t from stdin').catch(() => {});
+            await v('after refused copy ' + i, 'select ' + i + ' as a');
+        }
         await v('unique', "insert into t(u) values($1)", ['a']);
         await v('not null', 'insert into t(u, n) values($1, null)', ['q']);
         await v('check', 'insert into t(u, n) values($1, 100)', ['q']);
@@ -291,8 +303,10 @@ export async function compare(D: Any, group: string): Promise<void> {
             await c.query('BEGIN');
             await c.query('insert into tx values (2)');
             await c.query('SAVEPOINT s');
-            await c.query('selec').catch((e: Any) => out.push(e.code + c.getTransactionStatus()));
+            await c.query('selec').catch((e: Any) => out.push(e.code));
             await c.query('select 1').catch((e: Any) => out.push(showError(e)));
+            await sleep(50); // the new status follows the error, sometimes in another packet
+            out.push(c.getTransactionStatus());
             await c.query('ROLLBACK TO s');
             out.push(showResult(await c.query('COMMIT')), c.getTransactionStatus());
             out.push(show((await c.query('select * from tx')).rows));

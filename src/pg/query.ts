@@ -1,0 +1,167 @@
+// One query of a Client: collects its results and reports once.
+
+import type { QuerySink } from '../connection';
+import type { TxnStatus } from '../protocol/decoder';
+import { Result, RowReader } from './result';
+import type { CustomTypesConfig } from './types';
+import { prepareValue } from './utils';
+import { writeExtendedQuery, writeQuery } from './wire';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type QueryCallback = (err: any, result: any) => void;
+
+/** A query as text and settings. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface QueryConfig<I = any[]> {
+    text: string;
+    values?: I;
+    /** Names a prepared statement: parsed once per connection. */
+    name?: string;
+    types?: CustomTypesConfig;
+    query_timeout?: number;
+    queryMode?: string;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface QueryArrayConfig<I = any[]> extends QueryConfig<I> {
+    rowMode: 'array';
+}
+
+/** What the client needs to hear from its running query. */
+export interface QueryOwner {
+    statementParsed(name: string, text: string): void;
+    queryRejected(query: Query): void;
+    queryDone(txnStatus: TxnStatus): void;
+}
+
+export class Query implements QuerySink {
+    readonly text: string | undefined;
+    readonly name: string | undefined;
+    readonly queryTimeout: number;
+    callback: QueryCallback;
+    extended: boolean = false;
+    private readonly values: unknown[] | undefined;
+    private readonly types: CustomTypesConfig;
+    private readonly rowMode: string | undefined;
+    private readonly queryMode: string | undefined;
+    private readonly owner: QueryOwner;
+    private result: Result;
+    private results: Result[] | null = null;
+    private reader: RowReader | null = null;
+    /** A type parser threw; the rest of the rows is skipped. */
+    private failure: { error: unknown } | null = null;
+    private reported: boolean = false;
+
+    constructor(config: Partial<QueryArrayConfig<unknown[]>>, values: unknown[] | undefined, types: CustomTypesConfig, owner: QueryOwner, callback: QueryCallback) {
+        this.text = config.text;
+        this.name = config.name;
+        this.queryTimeout = config.query_timeout ? Number(config.query_timeout) : 0;
+        this.values = values ? values : config.values;
+        this.types = config.types !== undefined && config.types !== null ? config.types : types;
+        this.rowMode = config.rowMode;
+        this.queryMode = config.queryMode;
+        this.owner = owner;
+        this.callback = callback;
+        this.result = new Result(this.rowMode);
+    }
+
+    /** The messages to send. `known` is the text this connection already
+     *  parsed under `name`. Throws when the query cannot be sent. */
+    prepare(known: string | undefined): Buffer {
+        const text = this.text;
+        const name = this.name;
+        if (typeof text !== 'string' && typeof name !== 'string') {
+            throw new Error('A query must have either text or a name. Supplying neither is unsupported.');
+        }
+        if (text && known !== undefined && text !== known) {
+            throw new Error("Prepared statements must be unique - '" + name + "' was used for a different statement");
+        }
+        const values = this.values;
+        if (values && !Array.isArray(values)) {
+            throw new Error('Query values must be an array');
+        }
+        const extended = this.queryMode === 'extended' || !!name || (!!text && !!values && values.length > 0);
+        this.extended = extended;
+        if (!extended) {
+            return writeQuery(text as string);
+        }
+        const params: (string | Buffer | null)[] = [];
+        if (values) {
+            for (let i = 0; i < values.length; i++) {
+                params.push(prepareValue(values[i]));
+            }
+        }
+        return writeExtendedQuery(name ? name : '', known !== undefined ? null : text !== undefined ? text : '', params);
+    }
+
+    /** Report an error, once. */
+    fail(err: unknown): void {
+        if (this.reported) {
+            return;
+        }
+        this.reported = true;
+        const callback = this.callback;
+        callback(this.failure !== null ? this.failure.error : err, undefined);
+    }
+
+    // ─── QuerySink ───────────────────────────────────────────────────────
+
+    parsed(): void {
+        if (this.name) {
+            this.owner.statementParsed(this.name, this.text !== undefined ? this.text : '');
+        }
+    }
+
+    /** Several statements in one text give several results. */
+    private nextResult(): void {
+        if (this.result.command !== null) {
+            if (this.results === null) {
+                this.results = [this.result];
+            }
+            this.result = new Result(this.rowMode);
+            this.results.push(this.result);
+        }
+    }
+
+    fields(payload: Buffer): void {
+        this.nextResult();
+        this.reader = new RowReader(payload, this.types, this.rowMode === 'array');
+        this.result.fields = this.reader.fields;
+    }
+
+    row(buf: Buffer, bytes: Uint8Array, start: number, _end: number): void {
+        const reader = this.reader;
+        if (reader === null || this.failure !== null || this.reported) {
+            return;
+        }
+        try {
+            this.result.rows.push(reader.read(buf, bytes, start));
+        } catch (e) {
+            this.failure = { error: e };
+        }
+    }
+
+    complete(tag: string): void {
+        this.nextResult();
+        this.result.addCommandComplete(tag);
+    }
+
+    error(err: Error): void {
+        this.owner.queryRejected(this);
+        this.fail(err);
+    }
+
+    ready(txnStatus: TxnStatus): void {
+        this.reader = null;
+        this.owner.queryDone(txnStatus);
+        if (!this.reported) {
+            this.reported = true;
+            const callback = this.callback;
+            if (this.failure !== null) {
+                callback(this.failure.error, undefined);
+            } else {
+                callback(null, this.results !== null ? this.results : this.result);
+            }
+        }
+    }
+}

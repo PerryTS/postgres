@@ -8,6 +8,64 @@ import { parseFrame, FrameView } from './framing';
 
 export class MessageReader {
     private buf: Buffer = Buffer.alloc(0);
+    /** Chunks of a message that is not complete yet, joined once it is. */
+    private parts: Buffer[] = [];
+    private partsLength: number = 0;
+    /** Bytes the first message in `parts` needs in total; 0 = not known. */
+    private needed: number = 0;
+
+    /**
+     * Take in `chunk` and call `each(buf, bytes, type, start, end)` for
+     * every complete message, where `buf[start..end)` is its payload.
+     * `bytes` is the same memory as a plain Uint8Array: compiled by Perry,
+     * indexing that is far cheaper than the read methods of a Buffer.
+     * Nothing is copied or allocated per message, which matters for results
+     * with many rows. The bytes stay valid after the call; `each` returns
+     * false to stop and drop the rest.
+     */
+    read(
+        chunk: Buffer,
+        each: (buf: Buffer, bytes: Uint8Array, type: number, start: number, end: number) => boolean
+    ): void {
+        let buf = chunk;
+        if (this.partsLength > 0) {
+            this.parts.push(chunk);
+            this.partsLength += chunk.length;
+            if (this.partsLength < this.needed) {
+                return;
+            }
+            // Joining on every chunk would copy a large value over and over.
+            buf = Buffer.concat(this.parts, this.partsLength);
+            this.parts = [];
+            this.partsLength = 0;
+        }
+        const size = buf.length;
+        const bytes: Uint8Array = new Uint8Array(buf.buffer as ArrayBuffer, buf.byteOffset, size);
+        let pos = 0;
+        this.needed = 5;
+        while (size - pos >= 5) {
+            const length = (bytes[pos + 1] << 24) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 8) | bytes[pos + 4];
+            if (length < 4) {
+                throw new Error('MessageReader: invalid length ' + length + ' (must be >= 4)');
+            }
+            const end = pos + 1 + length;
+            if (end > size) {
+                this.needed = 1 + length;
+                break;
+            }
+            const start = pos + 5;
+            const type = bytes[pos];
+            pos = end;
+            if (!each(buf, bytes, type, start, end)) {
+                return;
+            }
+        }
+        if (pos < size) {
+            // A copy, so that the consumed part can be collected.
+            this.parts = [pos === 0 ? buf : Buffer.from(buf.subarray(pos))];
+            this.partsLength = size - pos;
+        }
+    }
 
     /**
      * Append `chunk` to the internal buffer and return every complete

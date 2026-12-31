@@ -316,6 +316,47 @@ registerType<{ x: number; y: number }>(POINT_OID, {
 });
 ```
 
+## Using it in place of `pg`
+
+`@perryts/postgres/pg` has the API and the answers of
+[node-postgres](https://node-postgres.com) (`pg` 8.x). Change the import:
+
+```ts
+import { Pool } from '@perryts/postgres/pg';      // was: from 'pg'
+import pg from '@perryts/postgres/pg';            // pg.Pool, pg.Client, pg.types
+```
+
+The main entry is unchanged: `Decimal`, `bigint` and the date classes stay as
+described above. The `pg` entry follows `pg` instead:
+
+| | `@perryts/postgres` | `@perryts/postgres/pg` |
+|---|---|---|
+| `int8`, `count(*)` | `bigint` | string |
+| `numeric` | `Decimal` | string |
+| `date`, `timestamp`, `timestamptz` | own classes | `Date` (`date` is local midnight) |
+| `interval` | own class | object with `days`, `hours`, ... |
+| result | `rows`, `rowsArray`, `fields`, ... | `rows`, `rowCount`, `command`, `fields` |
+| errors | `PgError` | `DatabaseError` (`code`, `detail`, `constraint`, ...) |
+
+`Pool` (`connect`, `release`, events, `max`, `idleTimeoutMillis`,
+`connectionTimeoutMillis`, `maxUses`, ...), `Client` (events, callbacks, named
+statements, `rowMode: 'array'`), `types.setTypeParser`, `statement_timeout`,
+`query_timeout` and `options=` in the URL work as in `pg`. `tests-pg/` sends
+the same calls through both packages and compares the answers.
+
+What differs from `pg`:
+
+- Refused with an error, not ignored: `binary`, `stream`, `replication`,
+  `enableChannelBinding`, `sslnegotiation=direct`, a `client_encoding` other
+  than UTF-8, and query objects with `submit()` (`pg-cursor`,
+  `pg-query-stream`, `pg-copy-streams`).
+- Not read: `~/.pgpass`, `defaults.parseInputDatesAsUTC`, `defaults.parseInt8`
+  (use `types.setTypeParser(20, ...)`). There is no `pg.native`.
+- `?ssl=false` in a URL means no TLS. `pg` takes the word for a true value.
+- `COPY ... FROM STDIN` sent with parameters fails; `pg` never answers.
+- Compiled by Perry, TLS options other than `rejectUnauthorized` (`ca`,
+  `cert`, `key`, ...) are refused when connecting.
+
 ## Architecture
 
 ```

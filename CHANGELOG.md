@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`@perryts/postgres/pg`** — the API and answers of node-postgres, so that a
+  program using `pg` only changes its import. See the README for what differs.
+- `ConnectOptions.options` (also `options=` in a URL and `PGOPTIONS`),
+  `startupParams` and `keepAlive`; `Connection.isOpen()` and the `close` event.
+- A host that starts with `/` is the directory of a Unix-domain socket.
+
+### Fixed
+
+- The pool drops connections the server closed and opens new ones.
+- `Date`, array, object and `Buffer` parameters.
+- `interval` values: every field was 0.
+- Queries sent while another one runs wait for their turn.
+- `options=` in a URL was ignored; `parseTypes` was lost in `createPool`.
+- `COPY ... FROM STDIN` fails instead of waiting forever.
+
 ## 0.2.0 — Library ergonomics
 
 Public API additions for general-purpose use. Driver internals unchanged.

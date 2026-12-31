@@ -62,14 +62,15 @@ export function arrayToText(values: unknown[], objectToText: (v: object) => unkn
         } else if (typeof v === 'object' && ArrayBuffer.isView(v)) {
             parts.push('\\\\x' + viewToBuffer(v).toString('hex'));
         } else {
-            const text = valueToText(v, objectToText);
+            const text = valueToText(v, objectToText, []);
             parts.push(text === null ? 'NULL' : quoteElement(typeof text === 'string' ? text : text.toString('utf8')));
         }
     }
     return '{' + parts.join(',') + '}';
 }
 
-function valueToText(v: unknown, objectToText: (v: object) => unknown): string | Buffer | null {
+/** `seen`: the objects already converted on the way to `v`. */
+function valueToText(v: unknown, objectToText: (v: object) => unknown, seen: object[]): string | Buffer | null {
     if (v === null || v === undefined) {
         return null;
     }
@@ -85,12 +86,21 @@ function valueToText(v: unknown, objectToText: (v: object) => unknown): string |
     if (Array.isArray(v)) {
         return arrayToText(v, objectToText);
     }
+    if (seen.indexOf(v) >= 0) {
+        throw new Error('circular reference detected while preparing "' + String(v) + '" for query');
+    }
     const converted = objectToText(v);
     if (converted === null || converted === undefined || typeof converted === 'string') {
         return converted === undefined ? null : converted as string | null;
     }
     // objectToText handed back another value to encode.
-    return valueToText(converted, objectToText);
+    seen.push(v);
+    return valueToText(converted, objectToText, seen);
+}
+
+/** One parameter as text, bytes or NULL. */
+export function prepareWith(v: unknown, objectToText: (v: object) => unknown): string | Buffer | null {
+    return valueToText(v, objectToText, []);
 }
 
 /**
@@ -98,7 +108,7 @@ function valueToText(v: unknown, objectToText: (v: object) => unknown): string |
  * that are not a Date, an array or bytes.
  */
 export function encodeParam(v: unknown, objectToText: (v: object) => unknown): EncodedParam {
-    const text = valueToText(v, objectToText);
+    const text = valueToText(v, objectToText, []);
     if (text === null) {
         return NULL_PARAM;
     }

@@ -72,9 +72,27 @@ export function isNodeLike(): boolean {
  * skip the native module lookup.
  */
 export function openSocket(host: string, port: number): Socket {
+    if (host.charAt(0) === '/') {
+        // A directory: the server's Unix-domain socket in it, as in libpq.
+        return net.createConnection(host + '/.s.PGSQL.' + port) as unknown as Socket;
+    }
     if (isNodeLike()) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         return (net as any).createConnection({ host: host, port: port }) as Socket;
     }
     return net.createConnection(port as never, host as never) as unknown as Socket;
+}
+
+/** Small queries should not wait for Nagle's algorithm; keep-alive on request. */
+export function tuneSocket(sock: Socket, keepAlive: boolean | number | undefined): void {
+    const s = sock as unknown as {
+        setNoDelay?: (on: boolean) => void;
+        setKeepAlive?: (on: boolean, delayMs: number) => void;
+    };
+    if (typeof s.setNoDelay === 'function') {
+        s.setNoDelay(true);
+    }
+    if (keepAlive !== undefined && keepAlive !== false && typeof s.setKeepAlive === 'function') {
+        s.setKeepAlive(true, typeof keepAlive === 'number' ? keepAlive : 0);
+    }
 }

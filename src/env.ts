@@ -85,6 +85,7 @@ export function resolveConnectOptions(input: ResolveOptionsInput = {}): ConnectO
         options: pick(input.options, fromUrl !== undefined ? fromUrl.options : undefined, env.PGOPTIONS),
         startupParams: input.startupParams,
         parseTypes: input.parseTypes,
+        keepAlive: input.keepAlive,
         ssl: ssl,
     };
 }

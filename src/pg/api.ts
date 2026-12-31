@@ -1,0 +1,44 @@
+// What `import ... from '@perryts/postgres/pg'` offers.
+
+import * as registry from './types';
+import type { TypeFormat, TypeParser } from './types';
+import { escapeIdentifier, escapeLiteral, prepareValue } from './utils';
+
+export { Client } from './client';
+export type {
+    ClientEvents,
+    Notification,
+    QueryArrayResult,
+    QueryResult,
+    QueryResultBase,
+    QueryResultRow,
+} from './client';
+export { Client as ClientBase } from './client';
+export { defaults } from './config';
+export type { ClientConfig, Defaults, PoolConfig, SslConfig } from './config';
+export { DatabaseError } from './errors';
+export type { NoticeMessage } from './errors';
+export { Pool } from './pool';
+export type { PoolClient, PoolEvents, PoolOptions } from './pool';
+export type { QueryArrayConfig, QueryConfig } from './query';
+export { Result } from './result';
+export type { FieldDef } from './result';
+export { TypeOverrides } from './types';
+export type { CustomTypesConfig, TypeFormat, TypeParser } from './types';
+export { escapeIdentifier, escapeLiteral };
+
+/** Parsers for every client; see `Client.setTypeParser` for just one. */
+export const types = {
+    getTypeParser: (oid: number, format?: TypeFormat): TypeParser => registry.getTypeParser(oid, format),
+    setTypeParser: (oid: number, format: TypeFormat | TypeParser, parser?: TypeParser): void => {
+        registry.setTypeParser(oid, format, parser);
+    },
+    arrayParser: registry.arrayParser,
+    builtins: registry.builtins,
+};
+
+export const utils = {
+    prepareValue: (value: unknown): string | Buffer | null => prepareValue(value),
+    escapeIdentifier: escapeIdentifier,
+    escapeLiteral: escapeLiteral,
+};

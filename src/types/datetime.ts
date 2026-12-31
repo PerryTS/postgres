@@ -397,7 +397,7 @@ export interface PgInterval {
 
 export function decodeIntervalText(buf: Buffer): PgInterval {
     const raw = buf.toString('utf8');
-    const p = raw.charAt(0) === 'P' ? parseIsoInterval(raw) : parseWordInterval(raw);
+    const p = parseInterval(raw);
     return {
         months: p.months,
         days: p.days,
@@ -409,9 +409,14 @@ export function decodeIntervalText(buf: Buffer): PgInterval {
     };
 }
 
+/** Any of the four IntervalStyle settings. */
+export function parseInterval(raw: string): IntervalParts {
+    return raw.charAt(0) === 'P' ? parseIsoInterval(raw) : parseWordInterval(raw);
+}
+
 /** Whole seconds and the microseconds beyond them, both with the sign of
  *  the value: a long interval in microseconds is past 2^53. */
-interface IntervalParts {
+export interface IntervalParts {
     months: number;
     days: number;
     seconds: number;
