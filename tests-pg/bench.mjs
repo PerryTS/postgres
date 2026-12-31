@@ -2,6 +2,8 @@
 //   [--native-pg ./program --native-ours ./program]
 // Shows the best round of each: median ms and CPU ms per call.
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +18,24 @@ const command = (which) => {
     const file = join('tests-pg', 'bench-' + which + '.ts');
     return runtime === 'bun' ? ['bun', [file]] : ['node', ['--import', 'tsx', file]];
 };
+
+// Where these numbers come from.
+const { default: pgModule } = await import('pg');
+const { databaseUrl } = await import('./env.ts');
+const client = new pgModule.Client(databaseUrl());
+await client.connect();
+const server = (await client.query('show server_version')).rows[0].server_version;
+await client.end();
+const cpus = os.cpus();
+const version = (cmd, versionArgs) => spawnSync(cmd, versionArgs, { encoding: 'utf8' }).stdout.trim();
+const system = process.platform === 'darwin' ? 'macOS ' + version('sw_vers', ['-productVersion'])
+    : (version('sh', ['-c', '. /etc/os-release && echo "$PRETTY_NAME"']) || os.type()) + ', kernel ' + os.release();
+console.log('CPU:      ' + cpus[0].model + ', ' + cpus.length + ' logical cores, ' + os.arch());
+console.log('Memory:   ' + (os.totalmem() / 2 ** 30).toFixed(1) + ' GiB, load ' + os.loadavg()[0].toFixed(2));
+console.log('System:   ' + system + (process.env.ImageOS ? ', runner image ' + process.env.ImageOS + ' ' + process.env.ImageVersion : ''));
+console.log('Runs on:  ' + (option('--native-ours', '') !== '' ? 'native programs' : runtime === 'bun' ? 'Bun ' + version('bun', ['--version']) : 'Node.js ' + process.version));
+console.log('Versions: PostgreSQL ' + server + ', pg ' + createRequire(import.meta.url)('pg/package.json').version + ', best of ' + rounds + ' rounds\n');
+
 const best = { pg: new Map(), ours: new Map() };
 for (let r = 0; r < rounds; r++) {
     for (const which of r % 2 === 0 ? ['pg', 'ours'] : ['ours', 'pg']) {

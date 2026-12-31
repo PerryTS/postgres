@@ -43,9 +43,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - name: The latest pg
+        run: bun add --dev pg@latest
+      - name: The machine
         run: |
-          bun add --dev pg@latest
-          echo "pg $(node -p "require('pg/package.json').version"), node $(node --version), bun $(bun --version), PostgreSQL 17" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo '### Machine'; echo '```'; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz|L2|L3|Hypervisor'; free -h; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Answers against the latest pg
         run: node tests-pg/compare.mjs
       - name: Node.js
