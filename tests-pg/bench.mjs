@@ -21,8 +21,7 @@ const command = (which) => {
 
 // Where these numbers come from.
 const { default: pgModule } = await import('pg');
-const { databaseUrl } = await import('./env.ts');
-const client = new pgModule.Client(databaseUrl());
+const client = new pgModule.Client(process.env.TEST_DATABASE_URL || 'postgres://postgres@127.0.0.1:55871/postgres');
 await client.connect();
 const server = (await client.query('show server_version')).rows[0].server_version;
 await client.end();

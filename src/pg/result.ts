@@ -102,7 +102,7 @@ function rowMaker(names: string[]): RowMaker | null {
     if (!isNodeLike()) {
         return null;
     }
-    const key = JSON.stringify(names);
+    const key = names.join('\0'); // a name cannot hold a zero byte
     const known = ROW_MAKERS.get(key);
     if (known !== undefined) {
         return known;
@@ -135,6 +135,8 @@ export class RowReader {
     private readonly asArray: boolean;
     private readonly maker: RowMaker | null;
     private readonly template: Row = {};
+    /** A column called `__proto__` cannot simply be assigned. */
+    private readonly plainNames: boolean;
     private readonly values: unknown[] = [];
     // The previous text of each column and where it came from: many columns
     // repeat a few values, and comparing bytes is cheaper than a new string.
@@ -174,10 +176,15 @@ export class RowReader {
             this.lastBytes.push(none);
             this.lastStart.push(0);
             this.lastLength.push(-1);
-            setOwn(this.template, d.name, null);
         }
         this.asArray = asArray;
         this.maker = asArray ? null : rowMaker(this.names);
+        this.plainNames = this.names.indexOf('__proto__') < 0;
+        if (this.maker === null && !asArray && this.plainNames) {
+            for (let i = 0; i < this.names.length; i++) {
+                this.template[this.names[i]] = null;
+            }
+        }
     }
 
     read(buf: Buffer, bytes: Uint8Array, start: number): Row | unknown[] {
@@ -216,11 +223,15 @@ export class RowReader {
         for (let i = 0; i < count; i++) {
             const length = (bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
             at += 4;
-            if (length < 0) {
-                row[names[i]] = null;
-            } else {
-                row[names[i]] = this.cell(i, buf, bytes, at, at + length);
+            let value: unknown = null;
+            if (length >= 0) {
+                value = this.cell(i, buf, bytes, at, at + length);
                 at += length;
+            }
+            if (this.plainNames) {
+                row[names[i]] = value;
+            } else {
+                setOwn(row, names[i], value);
             }
         }
         return row;
