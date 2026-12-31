@@ -103,4 +103,5 @@ The main entry keeps its result types. What changed:
 
 `tests-pg/compare.mjs` sends the same calls through `pg` and its companion
 packages and through these entries, on the same database, and compares every
-answer. CI does so on PostgreSQL 13 to 18 with Node.js 22, Node.js 24 and Bun.
+answer. CI does so on PostgreSQL 13 to 18 with Node.js 22, Node.js 24 and Bun, and
+with a program compiled by the current release of Perry.

@@ -229,12 +229,12 @@ export class Cursor extends EventEmitter implements Operation, OperationSource {
     }
 
     /** @internal */
-    row(buf: Buffer, bytes: Uint8Array, start: number, _end: number): void {
+    row(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
         if (this.reader === null || this.failure !== null || this.closing) {
             return;
         }
         try {
-            const row = this.reader.read(buf, bytes, start);
+            const row = this.reader.read(buf, bytes, start, end);
             if (this.rows.push(row) === 1) {
                 this.rowEvents = this.listenerCount('row') > 0;
             }

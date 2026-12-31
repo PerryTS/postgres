@@ -182,7 +182,7 @@ export class Query implements Operation {
             if (this.json !== null) {
                 this.json.add(buf, bytes, start, end);
             } else {
-                this.result.rows.push(reader.read(buf, bytes, start));
+                this.result.rows.push(reader.read(buf, bytes, start, end));
             }
         } catch (e) {
             this.failure = { error: e };

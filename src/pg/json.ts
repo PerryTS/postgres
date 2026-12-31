@@ -71,7 +71,7 @@ export class JsonReader extends RowReader {
             this.out[this.used++] = 44;
         }
         if (!this.simple) {
-            this.append(plain(Buffer.from(JSON.stringify(this.read(buf, bytes, start)))));
+            this.append(plain(Buffer.from(JSON.stringify(this.read(buf, bytes, start, end)))));
             return;
         }
         const count = this.kinds.length;
@@ -115,7 +115,7 @@ export class JsonReader extends RowReader {
                     if (json === undefined) {
                         // JSON.stringify leaves such a column out.
                         this.used = from;
-                        this.append(plain(Buffer.from(JSON.stringify(this.read(buf, bytes, start)))));
+                        this.append(plain(Buffer.from(JSON.stringify(this.read(buf, bytes, start, end)))));
                         return;
                     }
                     this.append(plain(Buffer.from(json)));
@@ -131,7 +131,7 @@ export class JsonReader extends RowReader {
         let text = this.rows > 0 ? ',' : '';
         this.rows += 1;
         if (!this.simple) {
-            this.push(text + JSON.stringify(this.read(buf, bytes, start)));
+            this.push(text + JSON.stringify(this.read(buf, bytes, start, end)));
             return;
         }
         const row = end - start <= 1000 ? buf.toString('latin1', start, end) : '';
@@ -166,7 +166,7 @@ export class JsonReader extends RowReader {
                 default: {
                     const json = JSON.stringify(this.cell(i, buf, bytes, at, stop));
                     if (json === undefined) {
-                        this.push((this.rows > 1 ? ',' : '') + JSON.stringify(this.read(buf, bytes, start)));
+                        this.push((this.rows > 1 ? ',' : '') + JSON.stringify(this.read(buf, bytes, start, end)));
                         return;
                     }
                     text += json;

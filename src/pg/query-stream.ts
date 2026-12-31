@@ -4,6 +4,7 @@
 import { Readable } from 'node:stream';
 import { Cursor, type CursorConfig } from './cursor';
 import type { Link, Operation, OperationSource } from './query';
+import { tidyOnClose } from './tidy';
 import type { CustomTypesConfig } from './types';
 
 export interface QueryStreamConfig extends CursorConfig {
@@ -20,6 +21,7 @@ class RowStream extends Readable implements OperationSource {
         const mark = c.highWaterMark !== undefined ? c.highWaterMark : 100;
         super({ objectMode: true, autoDestroy: true, highWaterMark: c.batchSize ? c.batchSize : mark });
         this.cursor = new Cursor(text, values, c);
+        tidyOnClose(this);
     }
 
     get text(): string {

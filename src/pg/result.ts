@@ -150,6 +150,12 @@ export class RowReader {
     private readonly lastBytes: Uint8Array[] = [];
     private readonly lastStart: number[] = [];
     private readonly lastLength: number[] = [];
+    // Compiled by Perry, a call into Buffer costs as much as reading 60 bytes,
+    // whatever its length. There each row is decoded once, and short ASCII
+    // texts are slices of it.
+    private readonly slices: boolean = isPerry();
+    private rowText: string = '';
+    private rowStart: number = 0;
     // The previous day, for dates that repeat it.
     private localDay: number = -1;
     private localDayMs: number = 0;
@@ -193,7 +199,11 @@ export class RowReader {
         }
     }
 
-    read(buf: Buffer, bytes: Uint8Array, start: number): Row | unknown[] {
+    read(buf: Buffer, bytes: Uint8Array, start: number, end: number): Row | unknown[] {
+        if (this.slices) {
+            this.rowText = end - start <= 1000 ? buf.toString('latin1', start, end) : '';
+            this.rowStart = start;
+        }
         const count = this.kinds.length;
         let at = start + 2; // column count
         if (this.maker !== null) {
@@ -225,7 +235,7 @@ export class RowReader {
             return row;
         }
         const names = this.names;
-        const row: Row = { ...this.template };
+        const row: Row = {};
         for (let i = 0; i < count; i++) {
             const length = (bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
             at += 4;
@@ -264,6 +274,12 @@ export class RowReader {
 
     private text(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): string {
         const length = b - a;
+        if (this.slices) {
+            if (length > 64 || this.rowText === '' || !isAscii(bytes, a, b)) {
+                return buf.toString('utf8', a, b);
+            }
+            return this.rowText.slice(a - this.rowStart, b - this.rowStart);
+        }
         if (length === this.lastLength[i]) {
             // Backwards: numbers and names with a serial differ at the end.
             const last: Uint8Array = this.lastBytes[i];
@@ -355,6 +371,15 @@ function setOwn(o: Row, name: string, value: unknown): void {
     } else {
         o[name] = value;
     }
+}
+
+function isAscii(bytes: Uint8Array, a: number, b: number): boolean {
+    for (let k = a; k < b; k++) {
+        if (bytes[k] > 127) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function readInteger(bytes: Uint8Array, a: number, b: number): number {

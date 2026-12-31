@@ -398,7 +398,8 @@ export async function compare(D: Any, group: string): Promise<void> {
             await s5.query('select 1');
             const before = s5.totalCount;
             await sleep(200);
-            return before + ' then ' + s5.totalCount + ' then ' + show((await s5.query('select 1 as a')).rows);
+            const after = s5.totalCount;
+            return before + ' then ' + after + ' then ' + show((await s5.query('select 1 as a')).rows);
         });
         await s5.end();
         const s6 = open({ max: 1, maxUses: 2 });

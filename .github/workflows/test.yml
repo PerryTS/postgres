@@ -90,3 +90,34 @@ jobs:
         env:
           PG_RESTART_CMD: docker restart ${{ job.services.postgres.id }}
         run: node tests-pg/compare.mjs --runtime $RUNTIME restart
+
+  perry:
+    name: Perry, PostgreSQL of the runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: npm install -g @perryts/perry && perry --version
+      - name: Compile
+        run: |
+          mkdir -p tests-pg/out
+          for f in run-ours streams json; do perry compile tests-pg/$f.ts -o tests-pg/out/$f; done
+      - name: PostgreSQL
+        run: |
+          echo "PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
+          PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
+      - name: Every answer against pg
+        run: node tests-pg/compare.mjs --ours ./tests-pg/out/run-ours
+      - name: Cursors and streams
+        if: ${{ !cancelled() }}
+        run: ./tests-pg/out/streams
+      - name: Rows as JSON
+        if: ${{ !cancelled() }}
+        run: ./tests-pg/out/json

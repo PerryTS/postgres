@@ -6,6 +6,7 @@ import { Readable, Writable, type ReadableOptions, type WritableOptions } from '
 import { writeCopyFail } from '../protocol/writer';
 import type { TxnStatus } from '../protocol/decoder';
 import type { Link, Operation, OperationSource, QueryCallback } from './query';
+import { tidyOnClose } from './tidy';
 import type { CustomTypesConfig } from './types';
 import { putCopyHeader, writeQuery } from './wire';
 
@@ -28,6 +29,7 @@ export class CopyFromStream extends Writable implements OperationSource {
         super(options);
         this.text = text;
         this.operation = new CopyFrom(this);
+        tidyOnClose(this);
     }
 
     /** @internal */
@@ -131,8 +133,8 @@ class CopyFrom implements Operation {
     }
 
     abort(err: Error | null, callback: Done): void {
-        if (this.over || this.link === null) {
-            this.over = true;
+        if (this.over || this.link === null || this.onAborted !== null) {
+            this.over = this.over || this.link === null;
             callback(err);
             return;
         }
@@ -234,6 +236,7 @@ class CopyToStream extends Readable implements OperationSource {
         super(options);
         this.text = text;
         this.operation = new CopyTo(this);
+        tidyOnClose(this);
     }
 
     /** @internal */

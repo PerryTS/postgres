@@ -401,7 +401,7 @@ bytes, divided by that of `pg` with `JSON.stringify` (CI, Linux):
 |---|---|---|
 | Node.js 24 | 0.69 - 0.71 | 0.16 - 0.18 |
 | Bun | 0.58 - 0.60 | 0.25 - 0.26 |
-| Perry 0.5.1665 | 0.71 - 0.74 | 0.18 - 0.19 |
+| Perry 0.5.1665 | 0.42 (as text, not bytes) | 0.18 - 0.19 |
 
 ### What differs from `pg`
 
