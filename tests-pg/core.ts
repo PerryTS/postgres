@@ -189,6 +189,8 @@ async function rest(): Promise<void> {
     await check('9 COPY FROM STDIN fails instead of hanging', async () => {
         await conn.query('create temp table copy_in(a int)');
         same(await within(conn.query('copy copy_in from stdin').then(() => 'answered', (e) => String(e.code)), 2000), '57014');
+        same(await within(conn.query('copy copy_in from stdin', []).then(() => 'answered', (e) => String(e.code)), 2000), '57014');
+        same(await one('select 1 as v'), 1);
     });
     await conn.close();
 }

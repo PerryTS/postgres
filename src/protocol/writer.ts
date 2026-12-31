@@ -7,6 +7,7 @@ import { cstringByteLen, encodeCString } from '../util/cstring';
 import {
     FRONTEND_BIND,
     FRONTEND_CLOSE,
+    FRONTEND_COPY_FAIL,
     FRONTEND_DESCRIBE,
     FRONTEND_EXECUTE,
     FRONTEND_FLUSH,
@@ -238,6 +239,14 @@ export function writeSync(): Buffer {
  *  ending the current transaction scope (no ReadyForQuery). */
 export function writeFlush(): Buffer {
     return writeFrame(FRONTEND_FLUSH, Buffer.alloc(0));
+}
+
+/** CopyFail — 'f' with the reason. The server ends a COPY ... FROM STDIN
+ *  with an error that quotes it. */
+export function writeCopyFail(reason: string): Buffer {
+    const payload = Buffer.alloc(cstringByteLen(reason));
+    encodeCString(reason, payload, 0);
+    return writeFrame(FRONTEND_COPY_FAIL, payload);
 }
 
 /** Terminate — 'X' with no payload. Clean shutdown from the client side. */

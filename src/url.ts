@@ -5,7 +5,7 @@
 //
 // Also accepts `postgres://host/db` without credentials, and query-string
 // options map directly onto the same options objects the driver already
-// consumes (`sslmode`, `application_name`, `connect_timeout`).
+// consumes (`sslmode`, `application_name`, `connect_timeout`, `options`).
 //
 // Everything else on the URL is ignored — consumers who need the full
 // libpq option set can supplement with explicit `ConnectOptions` fields.
@@ -24,6 +24,8 @@ export interface ParsedConnectionString {
     password?: string;
     applicationName?: string;
     connectTimeoutMs?: number;
+    /** Session options for the server, e.g. `-c search_path=app`. */
+    options?: string;
     ssl?: ConnectOptions['ssl'];
     /** Any query-string keys we didn't recognize — preserved so callers can
      *  decide what to do with them (e.g., log, error). */
@@ -118,6 +120,7 @@ export function parseConnectionString(input: string): ParsedConnectionString {
     const extras: Record<string, string> = {};
     let applicationName: string | undefined = undefined;
     let connectTimeoutMs: number | undefined = undefined;
+    let options: string | undefined = undefined;
     let ssl: ConnectOptions['ssl'] = undefined;
 
     if (query.length > 0) {
@@ -144,6 +147,10 @@ export function parseConnectionString(input: string): ParsedConnectionString {
                 if (Number.isFinite(secs) && secs > 0) {
                     connectTimeoutMs = secs * 1000;
                 }
+            } else if (key === 'options') {
+                // URLSearchParams and HTML forms write a space as `+`; no
+                // server option contains a bare one.
+                options = decodeComponent(pairs[i].substring(eq + 1).split('+').join(' '));
             } else {
                 extras[key] = value;
             }
@@ -158,6 +165,7 @@ export function parseConnectionString(input: string): ParsedConnectionString {
         password: password,
         applicationName: applicationName,
         connectTimeoutMs: connectTimeoutMs,
+        options: options,
         ssl: ssl,
         extras: extras,
     };

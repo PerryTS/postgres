@@ -26,6 +26,7 @@ import { FrameView } from './protocol/framing';
 import { MessageReader } from './protocol/reader';
 import {
     writeBind,
+    writeCopyFail,
     writeDescribe,
     writeExecute,
     writeParse,
@@ -58,6 +59,7 @@ import { FORMAT_BINARY, FORMAT_TEXT } from './types/oids';
 import {
     BACKEND_BIND_COMPLETE,
     BACKEND_CLOSE_COMPLETE,
+    BACKEND_COPY_IN_RESPONSE,
     BACKEND_NO_DATA,
     BACKEND_PARAMETER_DESCRIPTION,
     BACKEND_PARSE_COMPLETE,
@@ -86,7 +88,14 @@ export interface ConnectOptions {
     password?: string;
     /** Sent as the Postgres `application_name` GUC — shows up in pg_stat_activity. */
     applicationName?: string;
-    /** Milliseconds to wait for the TCP connect + startup handshake. */
+    /** Command-line options for the server session, as in libpq's `options`:
+     *  `-c search_path=app -c statement_timeout=5000`. */
+    options?: string;
+    /** Further settings for the session, sent in the startup message:
+     *  `{ statement_timeout: '5000' }`. */
+    startupParams?: Record<string, string>;
+    /** Milliseconds to wait for the TCP connect + startup handshake.
+     *  Default 10_000; 0 waits as long as it takes. */
     connectTimeoutMs?: number;
     /**
      * TLS configuration. Semantics mirror libpq `sslmode`:
@@ -180,6 +189,15 @@ interface PendingQuery {
     commandTag: string;
     rowCount: number;
     error: PgError | null;
+    /** Sent with Parse / Bind / Execute / Sync rather than Query. */
+    extended: boolean;
+}
+
+/** A query waiting for its turn. Postgres answers one at a time, so the
+ *  next is sent when the server reports ReadyForQuery. */
+interface QueuedQuery {
+    bytes: Buffer;
+    pending: PendingQuery;
 }
 
 interface StartupGate {
@@ -203,6 +221,7 @@ interface ConnState {
     txnStatus: TxnStatus;
     startupGate: StartupGate | null;
     pending: PendingQuery | null;
+    queue: QueuedQuery[];
     noticeHandlers: Array<(n: PgNotice) => void>;
     paramHandlers: Array<(k: string, v: string) => void>;
     errorHandlers: Array<(e: Error) => void>;
@@ -435,6 +454,7 @@ export function connect(
             txnStatus: 'idle',
             startupGate: { resolve: resolve, reject: reject, settled: false },
             pending: null,
+            queue: [],
             noticeHandlers: [],
             paramHandlers: [],
             errorHandlers: [],
@@ -448,9 +468,14 @@ export function connect(
         CONN_STATES.set(id, state);
 
         const connectTimeoutMs = opts.connectTimeoutMs !== undefined ? opts.connectTimeoutMs : 10000;
-        let handshakeTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-            failStartup(id, new Error('connection timeout after ' + connectTimeoutMs + 'ms'));
-        }, connectTimeoutMs);
+        let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+        if (connectTimeoutMs > 0) {
+            handshakeTimer = setTimeout(() => {
+                failStartup(id, new Error('connection timeout after ' + connectTimeoutMs + 'ms'));
+                // Nobody will use it any more; don't keep the socket open.
+                sock.destroy();
+            }, connectTimeoutMs);
+        }
         const clearHandshakeTimer = (): void => {
             if (handshakeTimer !== null) {
                 clearTimeout(handshakeTimer);
@@ -517,6 +542,16 @@ function sendStartup(id: number): void {
     };
     if (st.opts.applicationName !== undefined) {
         params.application_name = st.opts.applicationName;
+    }
+    if (st.opts.options !== undefined && st.opts.options !== '') {
+        params.options = st.opts.options;
+    }
+    if (st.opts.startupParams !== undefined) {
+        const extra = st.opts.startupParams;
+        const names = Object.keys(extra);
+        for (let i = 0; i < names.length; i++) {
+            params[names[i]] = extra[names[i]];
+        }
     }
     // `client_encoding=UTF8` is the default on all modern servers, but
     // we pin it so text decoding is predictable in the codec layer.
@@ -658,15 +693,26 @@ function onSocketError(id: number, err: Error | string): void {
         for (let i = 0; i < st.errorHandlers.length; i++) {
             st.errorHandlers[i](asError);
         }
-        if (st.pending !== null) {
-            // Pull the reject closure out of the state object into a local
-            // right before calling — Perry's native codegen doesn't wake
-            // awaiters when a Promise resolver is invoked via a chained
-            // property access on a shared state slot.
-            const rj = st.pending.reject;
-            st.pending = null;
-            rj(asError);
-        }
+        rejectAll(st, asError);
+    }
+}
+
+/** The connection is gone: fail the running query and everything behind it. */
+function rejectAll(st: ConnState, err: Error): void {
+    const queued = st.queue;
+    st.queue = [];
+    if (st.pending !== null) {
+        // Pull the reject closure out of the state object into a local
+        // right before calling — Perry's native codegen doesn't wake
+        // awaiters when a Promise resolver is invoked via a chained
+        // property access on a shared state slot.
+        const rj = st.pending.reject;
+        st.pending = null;
+        rj(err);
+    }
+    for (let i = 0; i < queued.length; i++) {
+        const rj = queued[i].pending.reject;
+        rj(err);
     }
 }
 
@@ -681,11 +727,7 @@ function onSocketClose(id: number): void {
     // Surface as an error to anyone waiting on startup or a query.
     const err = new Error('connection closed');
     failStartup(id, err);
-    if (st.pending !== null) {
-        const rj = st.pending.reject;
-        st.pending = null;
-        rj(err);
-    }
+    rejectAll(st, err);
     CONN_STATES.delete(id);
     for (let i = 0; i < st.closeHandlers.length; i++) {
         st.closeHandlers[i]();
@@ -730,6 +772,14 @@ function handleFrame(id: number, frame: FrameView): void {
         // extended protocol; the query completes when ReadyForQuery arrives.
         // PortalSuspended is for row-by-row pagination (maxRows > 0) —
         // not exercised by runExtendedQuery (which uses maxRows=0).
+    } else if (t === BACKEND_COPY_IN_RESPONSE) {
+        // COPY ... FROM STDIN: this driver has no data to send. Say so, or
+        // the server waits forever; it answers with an error.
+        st.sock.write(writeCopyFail('No source stream defined'));
+        if (st.pending !== null && st.pending.extended) {
+            // The Sync sent with the query was ignored while copying.
+            st.sock.write(writeSync());
+        }
     } else if (t === BACKEND_ERROR_RESPONSE) {
         handleErrorResponse(id, frame.payload);
     } else if (t === BACKEND_NOTICE_RESPONSE) {
@@ -872,6 +922,7 @@ function handleReadyForQuery(id: number, payload: Buffer): void {
             st.startupGate = null;
             rs(st.connection);
         }
+        sendNext(st);
         return;
     }
     if (st.status === 'querying' && st.pending !== null) {
@@ -888,6 +939,7 @@ function handleReadyForQuery(id: number, payload: Buffer): void {
             st.pending = null;
             rs(qr);
         }
+        sendNext(st);
     }
 }
 
@@ -1014,6 +1066,31 @@ function buildQueryResult(
 
 // ─── Query lifecycle ─────────────────────────────────────────────────────────
 
+/** Send the query now, or after the ones before it. */
+function submit(st: ConnState, bytes: Buffer, pending: PendingQuery): void {
+    if (st.broken || st.status === 'closed') {
+        pending.reject(new Error('connection closed'));
+        return;
+    }
+    if (st.status !== 'ready') {
+        st.queue.push({ bytes: bytes, pending: pending });
+        return;
+    }
+    st.status = 'querying';
+    st.pending = pending;
+    st.sock.write(bytes);
+}
+
+function sendNext(st: ConnState): void {
+    if (st.status !== 'ready') {
+        return;
+    }
+    const next = st.queue.shift();
+    if (next !== undefined) {
+        submit(st, next.bytes, next.pending);
+    }
+}
+
 function runSimpleQuery(id: number, sql: string): Promise<QueryResult> {
     return new Promise<QueryResult>((resolve, reject) => {
         const st = CONN_STATES.get(id);
@@ -1021,12 +1098,7 @@ function runSimpleQuery(id: number, sql: string): Promise<QueryResult> {
             reject(new Error('connection closed'));
             return;
         }
-        if (st.status !== 'ready') {
-            reject(new Error('connection not ready (status=' + st.status + ')'));
-            return;
-        }
-        st.status = 'querying';
-        st.pending = {
+        submit(st, writeQuery(sql), {
             resolve: resolve,
             reject: reject,
             fields: [],
@@ -1034,8 +1106,8 @@ function runSimpleQuery(id: number, sql: string): Promise<QueryResult> {
             commandTag: '',
             rowCount: 0,
             error: null,
-        };
-        st.sock.write(writeQuery(sql));
+            extended: false,
+        });
     });
 }
 
@@ -1058,10 +1130,6 @@ function runExtendedQuery(
         const st = CONN_STATES.get(id);
         if (st === undefined) {
             reject(new Error('connection closed'));
-            return;
-        }
-        if (st.status !== 'ready') {
-            reject(new Error('connection not ready (status=' + st.status + ')'));
             return;
         }
         // Encode parameters. When a caller supplies paramOids the registry
@@ -1088,17 +1156,6 @@ function runExtendedQuery(
             }
         }
 
-        st.status = 'querying';
-        st.pending = {
-            resolve: resolve,
-            reject: reject,
-            fields: [],
-            rowsRaw: [],
-            commandTag: '',
-            rowCount: 0,
-            error: null,
-        };
-
         // Unnamed statement / portal — Postgres optimizes this path.
         const flush = Buffer.concat([
             writeParse('', sql, paramOids),
@@ -1113,7 +1170,16 @@ function runExtendedQuery(
             writeExecute('', 0),        // 0 = no row limit
             writeSync(),
         ]);
-        st.sock.write(flush);
+        submit(st, flush, {
+            resolve: resolve,
+            reject: reject,
+            fields: [],
+            rowsRaw: [],
+            commandTag: '',
+            rowCount: 0,
+            error: null,
+            extended: true,
+        });
     });
 }
 
