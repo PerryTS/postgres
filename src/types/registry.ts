@@ -7,6 +7,7 @@
 // to display any column from any table without the driver panicking").
 
 import { FORMAT_BINARY, FORMAT_TEXT } from './oids';
+import { dateToText } from './params';
 
 // ─── Codec shape ─────────────────────────────────────────────────────────────
 
@@ -170,6 +171,11 @@ function decodeAsHex(b: Buffer): string {
  * (text formatting via toString).
  */
 export function encodeValue(oid: number, format: number, value: unknown): Buffer {
+    if (format === FORMAT_TEXT && value instanceof Date) {
+        // The date codecs print this driver's own wrappers; a Date prints
+        // itself in a form Postgres does not read.
+        return Buffer.from(dateToText(value), 'utf8');
+    }
     const codec = getCodec(oid);
     if (codec === undefined) {
         if (format === FORMAT_TEXT) {

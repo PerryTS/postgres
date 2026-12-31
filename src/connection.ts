@@ -53,7 +53,8 @@ import {
 } from './protocol/decoder';
 import { registerDefaultCodecs } from './register-defaults';
 import { decodeValue, encodeValue, pickDecoder } from './types/registry';
-import { FORMAT_TEXT } from './types/oids';
+import { encodeParam, objectToText } from './types/params';
+import { FORMAT_BINARY, FORMAT_TEXT } from './types/oids';
 import {
     BACKEND_BIND_COMPLETE,
     BACKEND_CLOSE_COMPLETE,
@@ -1063,19 +1064,27 @@ function runExtendedQuery(
             reject(new Error('connection not ready (status=' + st.status + ')'));
             return;
         }
-        // Encode parameters — null preserved, rest goes through the registry
-        // in text format. When a caller supplies paramOids we honour them;
-        // otherwise we pass 0 ("unspecified") and let Postgres infer.
+        // Encode parameters. When a caller supplies paramOids the registry
+        // does it, in text format; otherwise we pass 0 ("unspecified"), let
+        // Postgres infer the type, and go by the JavaScript value.
         const encoded: (Buffer | null)[] = new Array(params.length);
+        const formats: number[] = new Array(params.length);
+        let anyBinary = false;
         for (let i = 0; i < params.length; i++) {
             const v = params[i];
+            const oid = i < paramOids.length ? paramOids[i] : 0;
+            formats[i] = FORMAT_TEXT;
             if (v === null || v === undefined) {
                 encoded[i] = null;
+            } else if (oid === 0) {
+                const p = encodeParam(v, objectToText);
+                encoded[i] = p.bytes;
+                if (p.binary) {
+                    formats[i] = FORMAT_BINARY;
+                    anyBinary = true;
+                }
             } else {
-                const oid = i < paramOids.length ? paramOids[i] : 0;
-                encoded[i] = oid === 0
-                    ? Buffer.from(String(v), 'utf8')
-                    : encodeValue(oid, FORMAT_TEXT, v);
+                encoded[i] = encodeValue(oid, FORMAT_TEXT, v);
             }
         }
 
@@ -1096,7 +1105,7 @@ function runExtendedQuery(
             writeBind({
                 portalName: '',
                 stmtName: '',
-                paramFormats: [],       // all text
+                paramFormats: anyBinary ? formats : [],  // [] = all text
                 paramValues: encoded,
                 resultFormats: [],      // all text — predictable, supports every type
             }),
