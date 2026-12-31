@@ -55,7 +55,7 @@ That's a non-starter for two use cases we care about:
 
 ## Features
 
-- **Wire protocol v3** — Postgres 13 through 17 in CI; the protocol
+- **Wire protocol v3** — Postgres 13 through 18 in CI; the protocol
   itself has been stable since 7.4.
 - **Authentication** — SCRAM-SHA-256, MD5, cleartext, trust.
 - **TLS** — `sslmode=disable | require | verify-ca | verify-full`, mid-stream
@@ -598,15 +598,22 @@ work for me" smoke.
 ```bash
 bun test                   # everything
 bun test tests/unit        # pure unit tests (no DB)
-bun test tests/integration # docker-compose matrix
+bun test tests/integration # against a mock server
 npm run test:tls:node      # TLS suite on Node (Bun has a known tls.connect bug)
+
+# With a real server: set TEST_DATABASE_URL, or start one in .tmp-pg/
+node tests-pg/db.mjs start
+node --import tsx tests-pg/core.ts   # the main entry
+node tests-pg/compare.mjs            # every answer of the pg entry against pg
+node tests-pg/bench.mjs              # speed against pg
+node tests-pg/db.mjs stop
 ```
 
 ## Status
 
 **v0.2.0** — pre-1.0. The public surface is stable but not frozen. The
-driver passes the in-process mock-server matrix end-to-end. A
-real-Postgres Docker matrix (13 / 14 / 15 / 16 / 17) is the next milestone.
+driver is tested against a mock server and, in CI, against PostgreSQL 13 to
+18 on Node.js 22, Node.js 24 and Bun.
 
 ## License
 
