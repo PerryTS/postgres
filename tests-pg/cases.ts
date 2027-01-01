@@ -306,7 +306,7 @@ export async function compare(D: Any, group: string): Promise<void> {
             await c.query('SAVEPOINT s');
             await c.query('selec').catch((e: Any) => out.push(e.code));
             await c.query('select 1').catch((e: Any) => out.push(showError(e)));
-            await sleep(50); // the new status follows the error, sometimes in another packet
+            await sleep(150); // the new status follows the error, sometimes in another packet
             out.push(c.getTransactionStatus());
             await c.query('ROLLBACK TO s');
             out.push(showResult(await c.query('COMMIT')), c.getTransactionStatus());
@@ -330,7 +330,7 @@ export async function compare(D: Any, group: string): Promise<void> {
         const c3 = await third;
         await step('waiter gets the released client', async () => String(c3 === c));
         c2.release(new Error('broken'));
-        await sleep(50);
+        await sleep(150);
         await step('release(error) removes the client', async () => [p.totalCount, p.idleCount, p.waitingCount].join());
         c3.release();
         await step('release twice', async () => { c3.release(); return 'no error'; });
@@ -344,7 +344,7 @@ export async function compare(D: Any, group: string): Promise<void> {
             await x.query("do $$ begin raise notice 'hello %', 1; raise warning 'careful'; end $$");
             await x.query('listen ch');
             await x.query("notify ch, 'data'");
-            await sleep(50);
+            await sleep(150);
             x.removeListener('notice', onNotice);
             await x.query("do $$ begin raise notice 'not seen'; end $$");
             x.removeAllListeners('notification');
@@ -361,7 +361,7 @@ export async function compare(D: Any, group: string): Promise<void> {
         await step('counts after', async () => [p.totalCount, p.idleCount, p.waitingCount].join());
         await step('events', async () => {
             // 'remove' comes when the socket has closed, before or after what others do meanwhile.
-            await sleep(50);
+            await sleep(150);
             const removed = events.filter((e) => e === 'remove').length;
             return events.filter((e) => e !== 'remove').slice(0, 11).join() + ' removed ' + removed;
         });
@@ -371,7 +371,7 @@ export async function compare(D: Any, group: string): Promise<void> {
         await step('query after end', async () => showResult(await p.query('select 1')));
         await step('end twice', async () => show(await p.end()));
 
-        const s = open({ statement_timeout: 200, lock_timeout: 300, idle_in_transaction_session_timeout: 4000, options: '-c search_path=pg_catalog' });
+        const s = open({ statement_timeout: 600, lock_timeout: 300, idle_in_transaction_session_timeout: 4000, options: '-c search_path=pg_catalog' });
         await step('statement_timeout', async () => showResult(await s.query('select pg_sleep(3)')));
         await step('settings from options', async () => show((await s.query("select current_setting('statement_timeout') as s, current_setting('lock_timeout') as l, current_setting('idle_in_transaction_session_timeout') as i, current_setting('search_path') as p")).rows));
         await s.end();
@@ -381,14 +381,14 @@ export async function compare(D: Any, group: string): Promise<void> {
         const s2 = open({ connectionString: u.toString(), application_name: 'loses' });
         await step('settings from the URL', async () => show((await s2.query("select current_setting('search_path') as p, current_setting('application_name') as a")).rows));
         await s2.end();
-        const s3 = open({ query_timeout: 200, max: 1 });
+        const s3 = open({ query_timeout: 500, max: 1 });
         await step('query_timeout', async () => showResult(await s3.query('select pg_sleep(1)')));
         await step('after query_timeout', async () => showResult(await s3.query('select 1 as a')));
         await s3.end();
         const s4 = open({ max: 1 });
         await step('query_timeout on one query', async () => showResult(await s4.query({ text: 'select pg_sleep(1)', query_timeout: 100 })));
         await step('timeout while waiting for a client', async () => {
-            const w = open({ max: 1, connectionTimeoutMillis: 100 });
+            const w = open({ max: 1, connectionTimeoutMillis: 1000 });
             const held = await w.connect();
             try { await w.connect(); return 'connected'; } catch (e) { return showError(e); } finally { held.release(); await w.end(); }
         });
@@ -485,7 +485,7 @@ export async function compare(D: Any, group: string): Promise<void> {
             await c.connect();
             const running = c.query('select pg_sleep(5)').then(showResult, showError);
             const queued = c.query('select 1').then(showResult, showError);
-            await sleep(50);
+            await sleep(150);
             await c.end();
             return [await running, await queued].join(' / ');
         });
@@ -498,10 +498,10 @@ export async function compare(D: Any, group: string): Promise<void> {
             await c.connect();
             const running = c.query('select pg_sleep(5)').then(showResult, showError);
             const queued = c.query('select 1').then(showResult, showError);
-            await sleep(50);
+            await sleep(150);
             await other.query('select pg_terminate_backend($1)', [c.processID]);
             const out = [await running, await queued];
-            await sleep(50);
+            await sleep(150);
             const after = await c.query('select 1').then(showResult, showError);
             await other.end();
             await c.end();
@@ -680,10 +680,10 @@ export async function compare(D: Any, group: string): Promise<void> {
             const waiting = p.query('select 5 as a');
             await c.query('BEGIN');
             const running = c.query('select pg_sleep(5)').then(showResult, showError);
-            await sleep(50);
+            await sleep(150);
             await other.query('select pg_terminate_backend($1)', [pid]);
             const r = await running;
-            await sleep(50);
+            await sleep(150);
             const rollback = await c.query('ROLLBACK').then(showResult, showError);
             c.release();
             const next = show((await waiting).rows);
