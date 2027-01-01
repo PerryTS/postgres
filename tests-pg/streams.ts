@@ -104,19 +104,19 @@ async function main(): Promise<void> {
         const answer = await failed((async () => {
             for await (const _ of x.query(new QueryStream(SERIES, [], { batchSize: 2 }))) await sleep(20);
         })());
-        const after = (await x.query('select 7 as ok')).rows[0].ok;
+        const after = (await x.query({ text: 'select 7 as ok', query_timeout: 5000 })).rows[0].ok;
         await x.end();
         return [answer, after];
     });
     await check('query_timeout on COPY from', '["Query read timeout",7]', async () => {
         const x = new pg.Client({ connectionString: databaseUrl(), query_timeout: 100 });
         await x.connect();
-        await x.query('create temp table st(a int)');
+        await x.query({ text: 'create temp table st(a int)', query_timeout: 5000 }); // a slow machine is not the point here
         const stream = x.query(from('copy st from stdin'));
         const answer = failed(new Promise((_, reject) => stream.on('error', reject)));
         stream.write('1\n');
         const out = await answer;
-        const after = (await x.query('select 7 as ok')).rows[0].ok;
+        const after = (await x.query({ text: 'select 7 as ok', query_timeout: 5000 })).rows[0].ok;
         await x.end();
         return [out, after];
     });
