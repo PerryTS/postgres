@@ -64,7 +64,8 @@ export interface OperationSource {
     _operation(link: Link, types: CustomTypesConfig): Operation;
 }
 
-export class Query implements Operation {
+// Not called Query: Perry mixes up classes of one name from two files.
+export class QueryOperation implements Operation {
     readonly text: string | undefined;
     readonly name: string | undefined;
     readonly queryTimeout: number;
@@ -82,6 +83,9 @@ export class Query implements Operation {
     /** A type parser threw; the rest of the rows is skipped. */
     private failure: { error: unknown } | null = null;
     private reported: boolean = false;
+    private onRow: ((row: unknown, result: Result) => void) | null = null;
+    private wantsRows: () => boolean = () => true;
+    private keepRows: boolean = true;
 
     constructor(config: Partial<QueryConfig<unknown[]>> & { rowMode?: string }, values: unknown[] | undefined, types: CustomTypesConfig, owner: QueryOwner, callback: QueryCallback) {
         this.text = config.text;
@@ -94,6 +98,12 @@ export class Query implements Operation {
         this.owner = owner;
         this.callback = callback;
         this.result = this.empty();
+    }
+
+    /** Hear of each row; `wantsRows` says whether the result keeps them too. */
+    watch(onRow: (row: unknown, result: Result) => void, wantsRows: () => boolean): void {
+        this.onRow = onRow;
+        this.wantsRows = wantsRows;
     }
 
     /** The messages to send. `known` is the text this connection already
@@ -122,7 +132,7 @@ export class Query implements Operation {
                 params.push(prepareValue(values[i]));
             }
         }
-        return writeExtendedQuery(name ? name : '', known !== undefined ? null : text !== undefined ? text : '', params);
+        return writeExtendedQuery(name ? name : '', known !== undefined ? null : typeof text === 'string' ? text : '', params);
     }
 
     /** Report an error, once. */
@@ -139,7 +149,7 @@ export class Query implements Operation {
 
     parsed(): void {
         if (this.name) {
-            this.owner.statementParsed(this.name, this.text !== undefined ? this.text : '');
+            this.owner.statementParsed(this.name, typeof this.text === 'string' ? this.text : '');
         }
     }
 
@@ -171,6 +181,7 @@ export class Query implements Operation {
             this.reader = new RowReader(payload, this.types, this.rowMode === 'array');
         }
         this.result.fields = this.reader.fields;
+        this.keepRows = this.onRow === null || this.wantsRows();
     }
 
     row(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
@@ -178,14 +189,26 @@ export class Query implements Operation {
         if (reader === null || this.failure !== null || this.reported) {
             return;
         }
+        let row: unknown;
         try {
             if (this.json !== null) {
                 this.json.add(buf, bytes, start, end);
+                return;
+            }
+            if (this.onRow !== null) {
+                row = reader.read(buf, bytes, start, end);
             } else {
                 this.result.rows.push(reader.read(buf, bytes, start, end));
+                return;
             }
         } catch (e) {
             this.failure = { error: e };
+            return;
+        }
+        // Outside the `try`: an error of a listener is not one of the query.
+        this.onRow(row, this.result);
+        if (this.keepRows) {
+            this.result.rows.push(row);
         }
     }
 

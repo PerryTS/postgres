@@ -38,7 +38,13 @@ export interface ClientConfig {
     options?: string;
     ssl?: boolean | SslConfig | 'no-verify' | 'true';
     client_encoding?: string;
+    /** `'direct'` starts TLS at once; PostgreSQL 17 or newer. */
+    sslnegotiation?: 'postgres' | 'direct';
     types?: CustomTypesConfig;
+    /** Accepted as in pg. Queries still go out one at a time. */
+    pipeline?: boolean;
+    /** The class of the promises `connect`, `query` and `end` return. */
+    Promise?: PromiseConstructorLike;
 }
 
 export interface PoolConfig extends ClientConfig {
@@ -49,6 +55,8 @@ export interface PoolConfig extends ClientConfig {
     maxLifetimeSeconds?: number;
     allowExitOnIdle?: boolean;
     onConnect?: (client: Client) => void | Promise<void>;
+    /** Called with each new client before its first use; an error drops it. */
+    verify?: (client: Client, callback: (err?: Error) => void) => void;
     log?: (...messages: unknown[]) => void;
     Client?: new (config?: ClientConfig) => Client;
 }
@@ -62,6 +70,25 @@ export interface Defaults {
     ssl: boolean | SslConfig;
     options: string | undefined;
     application_name: string | undefined;
+    fallback_application_name: string | undefined;
+    statement_timeout: false | number;
+    lock_timeout: false | number;
+    idle_in_transaction_session_timeout: false | number;
+    query_timeout: false | number;
+    sslnegotiation: 'postgres' | 'direct' | undefined;
+    /** Here so that programs can read them; changing them has no effect, as in pg. */
+    connectionString: string | undefined;
+    rows: number;
+    max: number;
+    idleTimeoutMillis: number;
+    binary: boolean;
+    client_encoding: string;
+    parseInputDatesAsUTC: boolean;
+    connect_timeout: number;
+    keepalives: number;
+    keepalives_idle: number;
+    /** Set to true for int8 as number, false for text. */
+    parseInt8?: boolean;
 }
 
 function environment(name: string): string | undefined {
@@ -79,7 +106,32 @@ export const defaults: Defaults = {
     ssl: false,
     options: undefined,
     application_name: undefined,
+    fallback_application_name: undefined,
+    statement_timeout: false,
+    lock_timeout: false,
+    idle_in_transaction_session_timeout: false,
+    query_timeout: false,
+    sslnegotiation: undefined,
+    connectionString: undefined,
+    rows: 0,
+    max: 10,
+    idleTimeoutMillis: 30000,
+    binary: false,
+    client_encoding: '',
+    parseInputDatesAsUTC: false,
+    connect_timeout: 0,
+    keepalives: 1,
+    keepalives_idle: 0,
 };
+
+/** A copy whose `key` does not show in console.log. */
+export function hideKey(ssl: SslConfig): SslConfig {
+    const copy: SslConfig = { ...ssl };
+    if (ssl.key !== undefined) {
+        Object.defineProperty(copy, 'key', { value: ssl.key, enumerable: false, configurable: true, writable: true });
+    }
+    return copy;
+}
 
 type Settings = Record<string, unknown>;
 
@@ -181,6 +233,7 @@ export interface ResolvedConfig {
     port: number;
     password: string | (() => string | Promise<string>) | null;
     ssl: boolean | SslConfig;
+    directTls: boolean;
     applicationName: string | undefined;
     options: string | undefined;
     startupParams: Record<string, string>;
@@ -209,9 +262,6 @@ export function resolveConfig(input: string | ClientConfig | undefined): Resolve
             throw new Error('@perryts/postgres/pg does not support the option ' + UNSUPPORTED[i]);
         }
     }
-    if (c.sslnegotiation === 'direct') {
-        throw new Error('@perryts/postgres/pg does not support sslnegotiation=direct');
-    }
     const encoding = c.client_encoding ? String(c.client_encoding).toLowerCase().split('-').join('') : 'utf8';
     if (encoding !== 'utf8' && encoding !== 'unicode' && encoding !== 'auto') {
         throw new Error('@perryts/postgres/pg supports only client_encoding UTF8');
@@ -224,10 +274,19 @@ export function resolveConfig(input: string | ClientConfig | undefined): Resolve
         ssl = { rejectUnauthorized: false };
     }
 
+    const negotiation = c.sslnegotiation || environment('PGSSLNEGOTIATION') || defaults.sslnegotiation;
+    if (negotiation !== undefined && negotiation !== 'postgres' && negotiation !== 'direct') {
+        throw new Error('Invalid sslnegotiation value: "' + String(negotiation) + '". Valid values are "postgres" and "direct".');
+    }
+    if (negotiation === 'direct' && !ssl) {
+        throw new Error('sslnegotiation=direct requires SSL to be enabled');
+    }
+
     const startupParams: Record<string, string> = {};
-    const statementTimeout = milliseconds(c.statement_timeout);
-    const lockTimeout = milliseconds(c.lock_timeout);
-    const idleTimeout = milliseconds(c.idle_in_transaction_session_timeout);
+    const statementTimeout = milliseconds(c.statement_timeout || defaults.statement_timeout);
+    const lockTimeout = milliseconds(c.lock_timeout || defaults.lock_timeout);
+    const idleTimeout = milliseconds(c.idle_in_transaction_session_timeout
+        || defaults.idle_in_transaction_session_timeout);
     if (statementTimeout > 0) startupParams.statement_timeout = String(statementTimeout);
     if (lockTimeout > 0) startupParams.lock_timeout = String(lockTimeout);
     if (idleTimeout > 0) startupParams.idle_in_transaction_session_timeout = String(idleTimeout);
@@ -240,11 +299,12 @@ export function resolveConfig(input: string | ClientConfig | undefined): Resolve
         port: parseInt(String(c.port || environment('PGPORT') || defaults.port), 10),
         password: (c.password || environment('PGPASSWORD') || defaults.password) as ResolvedConfig['password'],
         ssl: ssl ? ssl as true | SslConfig : false,
+        directTls: negotiation === 'direct',
         applicationName: (c.application_name || environment('PGAPPNAME') || defaults.application_name
-            || c.fallback_application_name || undefined) as string | undefined,
+            || c.fallback_application_name || defaults.fallback_application_name || undefined) as string | undefined,
         options: (c.options || environment('PGOPTIONS') || defaults.options) as string | undefined,
         startupParams: startupParams,
-        queryTimeout: milliseconds(c.query_timeout),
+        queryTimeout: milliseconds(c.query_timeout || defaults.query_timeout),
         keepAlive: c.keepAlive ? milliseconds(c.keepAliveInitialDelayMillis) || true : false,
     };
 }
@@ -261,7 +321,14 @@ export function toConnectOptions(c: ResolvedConfig, password: string | undefined
                 tls[names[i]] = c.ssl[names[i]];
             }
         }
+        if (c.ssl.key !== undefined) {
+            tls.key = c.ssl.key; // may be hidden
+        }
         ssl = { mode: c.ssl.rejectUnauthorized === false ? 'require' : 'verify-full', tls: tls };
+    }
+    if (c.directTls && ssl !== undefined) {
+        ssl.direct = true;
+        ssl.tls = { ...ssl.tls, ALPNProtocols: ['postgresql'] };
     }
     return {
         host: c.host,

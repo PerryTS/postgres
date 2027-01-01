@@ -233,17 +233,19 @@ export class Cursor extends EventEmitter implements Operation, OperationSource {
         if (this.reader === null || this.failure !== null || this.closing) {
             return;
         }
+        let row: Row;
         try {
-            const row = this.reader.read(buf, bytes, start, end);
-            if (this.rows.push(row) === 1) {
-                this.rowEvents = this.listenerCount('row') > 0;
-            }
-            if (this.rowEvents) {
-                this.emit('row', row, this.result);
-            }
+            row = this.reader.read(buf, bytes, start, end);
         } catch (e) {
             this.reportFailure(e); // a type parser threw
             this.closePortal();
+            return;
+        }
+        if (this.rows.push(row) === 1) {
+            this.rowEvents = this.listenerCount('row') > 0;
+        }
+        if (this.rowEvents) {
+            this.emit('row', row, this.result);
         }
     }
 

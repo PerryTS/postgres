@@ -2,8 +2,8 @@
 // (https://github.com/brianc/node-postgres, MIT); see client.ts.
 
 import { EventEmitter } from 'node:events';
-import { Client, ownStack, type QueryArrayResult, type QueryJsonResult, type QueryResult, type QueryResultRow } from './client';
-import type { PoolConfig } from './config';
+import { Client, ownStack, promiseAs, type QueryArrayResult, type QueryJsonResult, type QueryResult, type QueryResultRow } from './client';
+import { hideKey, type PoolConfig } from './config';
 import type { QueryArrayConfig, QueryJsonConfig, QueryCallback, QueryConfig } from './query';
 
 /** A client on loan. Give it back with `release()`; `release(error)` closes it. */
@@ -82,7 +82,21 @@ export class Pool extends EventEmitter<PoolEvents> {
                 value: c.password, enumerable: false, configurable: true, writable: true,
             });
         }
+        if (typeof c.ssl === 'object' && c.ssl !== null) {
+            options.ssl = hideKey(c.ssl);
+        }
         this.options = options;
+    }
+
+    private log(message: string, detail?: unknown): void {
+        const log = this.options.log;
+        if (log !== undefined && log !== null) {
+            if (detail !== undefined) {
+                log(message, detail);
+            } else {
+                log(message);
+            }
+        }
     }
 
     get totalCount(): number {
@@ -107,6 +121,7 @@ export class Pool extends EventEmitter<PoolEvents> {
 
     /** Give whoever waits longest a client, if there is one to give. */
     private pulse(): void {
+        this.log('pulse queue');
         if (this.ended) {
             return;
         }
@@ -200,7 +215,7 @@ export class Pool extends EventEmitter<PoolEvents> {
             this.borrow(callback);
             return;
         }
-        return new Promise<PoolClient>((resolve, reject) => {
+        return promiseAs(new Promise<PoolClient>((resolve, reject) => {
             this.borrow((err: Error | undefined, client: Client | undefined) => {
                 if (err) {
                     reject(err);
@@ -208,7 +223,7 @@ export class Pool extends EventEmitter<PoolEvents> {
                     resolve(client as Client);
                 }
             });
-        }).catch(ownStack);
+        }).catch(ownStack), this.options.Promise);
     }
 
     private borrow(callback: ConnectCallback): void {
@@ -247,9 +262,11 @@ export class Pool extends EventEmitter<PoolEvents> {
         const ClientClass = this.options.Client !== undefined ? this.options.Client : Client;
         const client = new ClientClass(this.options);
         this.clients.push(client);
+        this.log('connecting new client');
         client.connect((err: Error | null) => {
             client.on('error', this.idleListener(client));
             if (err) {
+                this.log('client failed to connect', err);
                 this.forget(client);
                 let reported = err;
                 if (err.message === 'timeout expired') {
@@ -261,6 +278,7 @@ export class Pool extends EventEmitter<PoolEvents> {
                 }
                 return;
             }
+            this.log('new client connected');
             const hook = this.options.onConnect;
             if (hook === undefined) {
                 this.opened(client, waiter);
@@ -315,7 +333,19 @@ export class Pool extends EventEmitter<PoolEvents> {
         };
         client.release = release;
         client.removeListener('error', this.idleListener(client));
-        if (waiter.timedOut) {
+        const verify = isNew ? this.options.verify : undefined;
+        if (verify !== undefined && verify !== null) {
+            verify(client, (err?: Error) => {
+                if (waiter.timedOut) {
+                    release(err);
+                } else if (err) {
+                    release(err);
+                    waiter.callback(err, undefined, nothing);
+                } else {
+                    waiter.callback(undefined, client, release);
+                }
+            });
+        } else if (waiter.timedOut) {
             release();
         } else {
             waiter.callback(undefined, client, release);
@@ -326,6 +356,11 @@ export class Pool extends EventEmitter<PoolEvents> {
         client.on('error', this.idleListener(client));
         client._poolUseCount += 1;
         this.emit('release', err, client);
+        if (client._poolUseCount >= this.options.maxUses) {
+            this.log('remove expended client');
+        } else if (this.expired.indexOf(client) >= 0) {
+            this.log('remove expired client');
+        }
         if (err || this.ending || !client._queryable || client._ending
             || client._poolUseCount >= this.options.maxUses || this.expired.indexOf(client) >= 0) {
             this.remove(client, () => { this.pulse(); });
@@ -335,6 +370,7 @@ export class Pool extends EventEmitter<PoolEvents> {
         if (this.options.idleTimeoutMillis && this.clients.length > this.options.min) {
             timer = setTimeout(() => {
                 if (this.clients.length > this.options.min) {
+                    this.log('remove idle client');
                     this.remove(client, () => { this.pulse(); });
                 }
             }, this.options.idleTimeoutMillis);
@@ -363,6 +399,11 @@ export class Pool extends EventEmitter<PoolEvents> {
     query<R extends QueryResultRow = any, I = any[]>(text: string | QueryConfig<I>, values: I, callback: (err: Error, result: QueryResult<R>) => void): void;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     query(text: any, values?: any, callback?: any): any {
+        if (typeof text === 'function') {
+            const err = new Error('Passing a function as the first parameter to pool.query is not supported');
+            setImmediate(() => { text(err); });
+            return undefined;
+        }
         let done: QueryCallback | undefined = callback;
         let params = values;
         if (typeof values === 'function') {
@@ -373,7 +414,7 @@ export class Pool extends EventEmitter<PoolEvents> {
             this.runQuery(text, params, done);
             return undefined;
         }
-        return new Promise((resolve, reject) => {
+        return promiseAs(new Promise((resolve, reject) => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             this.runQuery(text, params, (err: any, result: any) => {
                 if (err) {
@@ -382,7 +423,7 @@ export class Pool extends EventEmitter<PoolEvents> {
                     resolve(result);
                 }
             });
-        }).catch(ownStack);
+        }).catch(ownStack), this.options.Promise);
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -396,6 +437,7 @@ export class Pool extends EventEmitter<PoolEvents> {
             let finished = false;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const finish = (err: any, result: any): void => {
+                this.log('query dispatched');
                 if (finished) {
                     return;
                 }
@@ -407,6 +449,7 @@ export class Pool extends EventEmitter<PoolEvents> {
             };
             const onError = (err: Error): void => { finish(err, undefined); };
             client.once('error', onError);
+            this.log('dispatching query');
             try {
                 client.query(text, values, finish);
             } catch (e) {
@@ -421,6 +464,7 @@ export class Pool extends EventEmitter<PoolEvents> {
     end(): Promise<void>;
     end(callback: (err?: Error) => void): void;
     end(callback?: (err?: Error) => void): Promise<void> | void {
+        this.log('ending');
         if (this.ending) {
             const err = new Error('Called end on pool more than once');
             if (callback === undefined) {
@@ -431,10 +475,10 @@ export class Pool extends EventEmitter<PoolEvents> {
         }
         this.ending = true;
         if (callback === undefined) {
-            return new Promise<void>((resolve) => {
+            return promiseAs(new Promise<void>((resolve) => {
                 this.endCallback = resolve;
                 this.pulse();
-            });
+            }), this.options.Promise);
         }
         this.endCallback = callback;
         this.pulse();

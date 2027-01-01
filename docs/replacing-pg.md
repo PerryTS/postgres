@@ -52,14 +52,17 @@ still uses `pg` in one place needs them in both.
   only at the code.
 - **`~/.pgpass` is not read.** Give the password in the connection string, in
   `password` or in `PGPASSWORD`.
-- **`pg.native`, `defaults.parseInt8` and `defaults.parseInputDatesAsUTC`** do
-  not exist. For the second, use `types.setTypeParser(20, Number)`.
+- **`pg.native` and `defaults.parseInputDatesAsUTC`** do not work here.
+- **Parsers set on the `pg-types` package** have no effect here. Set them on
+  `types` of this package.
+- **The inside of a client.** `client.connection` is another object than in
+  `pg`; only `client.connection.stream` is there.
 - **Libraries that import `pg` themselves** go on using `pg`. Those that take
   a pool or client from you call it like your own code does, but they have not
   been tested here; run their tests or yours.
 
 These are refused with an error, so a first run shows them: `binary`,
-`stream`, `replication`, `enableChannelBinding`, `sslnegotiation=direct`, a
+`stream`, `replication`, `enableChannelBinding`, a
 `client_encoding` other than UTF-8, and query objects of other packages (those
 with a `submit()` method). `copyStreams.both` and `cursor.end()` do not exist.
 
@@ -105,3 +108,9 @@ The main entry keeps its result types. What changed:
 packages and through these entries, on the same database, and compares every
 answer. CI does so on PostgreSQL 13 to 18 with Node.js 22, Node.js 24 and Bun, and
 with a program compiled by the current release of Perry.
+
+`tests-pg/official.mjs` runs the test suites of `pg` 8.23.1, `pg-pool`,
+`pg-cursor`, `pg-query-stream` and `pg-copy-streams` with this driver in their
+place. Of the 460 tests that pass with the originals, 439 pass here. The files
+with the other 21 are listed at the top of that script, each with its reason;
+most use the private parts of `pg`.

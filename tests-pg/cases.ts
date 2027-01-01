@@ -535,6 +535,104 @@ export async function compare(D: Any, group: string): Promise<void> {
         });
     }
 
+    if (group === 'api') {
+        const listen = (q: Any): Promise<string> => new Promise((resolve) => {
+            const seen: string[] = [];
+            q.on('row', (row: Any, result: Any) => { seen.push('row ' + show(row)); result.addRow(row); });
+            q.on('error', (e: Any) => { seen.push(showError(e)); resolve(seen.join(' | ')); });
+            q.on('end', (r: Any) => { seen.push('end ' + showResult(r)); resolve(seen.join(' | ')); });
+        });
+        const c = new D.Client(url);
+        await c.connect();
+        await step('Query, events', () => listen(c.query(new D.Query('select g, g::text as t from generate_series(1,3) g'))));
+        await step('Query, values', () => listen(c.query(new D.Query('select $1::int as a', [5]))));
+        await step('Query, config, arrays', () => listen(c.query(new D.Query({ text: 'select $1::int as a, 2 as b', values: [5], rowMode: 'array' }))));
+        await step('Query, named, twice', async () => [await listen(c.query(new D.Query({ name: 'n1', text: 'select 1 as a' }))), await listen(c.query(new D.Query({ name: 'n1', text: 'select 1 as a' })))].join(' ; '));
+        await step('Query, error event', () => listen(c.query(new D.Query('select nope'))));
+        await step('Query, two statements', () => listen(c.query(new D.Query('select 1 as a; select 2 as b'))));
+        await step('Query, its callback', () => new Promise((resolve) => { c.query(new D.Query('select 1 as a', (e: Any, r: Any) => resolve(e ? showError(e) : showResult(r)))); }));
+        await step('Query, callback of query()', () => new Promise((resolve) => { c.query(new D.Query('select 1 as a'), (e: Any, r: Any) => resolve(e ? showError(e) : showResult(r))); }));
+        await step('Query, callback and error', () => new Promise((resolve) => { c.query(new D.Query('selec', (e: Any, r: Any) => resolve(showError(e) + show(r)))); }));
+        await step('Query is returned', async () => { const q = new D.Query('select 1'); const same = c.query(q) === q; await c.query('select 2'); return same; });
+        await step('Query without a row listener keeps rows', () => new Promise((resolve) => { const q = c.query(new D.Query('select 1 as a')); q.on('end', (r: Any) => resolve(showResult(r))); }));
+        await step('Query properties', async () => { const q = new D.Query({ text: 'select $1', values: [1], name: 'x' }); return [q.text, show(q.values), q.name, D.Client.Query === D.Query].join(); });
+        await step('named query without text', async () => showResult(await c.query({ name: 'empty', text: null })));
+        await c.end();
+        await step('end twice', async () => { const x = new D.Client(url); await x.connect(); const first = x.end(); await x.end(); await first; return 'ended'; });
+        await step('end before connect', async () => { const x = new D.Client(url); await x.end(); await x.connect(); await x.end(); return 'connected and ended'; });
+        await step('end while connecting, nobody waits', async () => { const x = new D.Client(url); x.connect(); x.end(); await sleep(300); return 'nothing thrown'; });
+        await step('pipeline, end waits', async () => { const x = new D.Client({ connectionString: url, pipeline: true }); await x.connect(); const q = [x.query('select 1 as a'), x.query('select 2 as a')]; const e = x.end(); const r = await Promise.all(q); await e; return [x.pipeline, r[0].rows[0].a, r[1].rows[0].a].join(); });
+        class Own<T> extends Promise<T> {}
+        await step('Promise option', async () => {
+            const x = new D.Client({ connectionString: url, Promise: Own });
+            const a = x.connect(); await a; const b = x.query('select 1'); await b; const e = x.end(); await e;
+            const p = new D.Pool({ connectionString: url, Promise: Own });
+            const f = p.query('select 1'); await f; const g = p.connect(); (await g).release(); const h = p.end(); await h;
+            return [a, b, e, f, g, h].map((v) => v instanceof Own).join();
+        });
+        await step('defaults', async () => Object.keys(D.defaults).sort().map((k) => k + ' ' + show(D.defaults[k])).join());
+        await step('defaults.parseInt8', async () => {
+            const p = new D.Pool({ connectionString: url, max: 1 });
+            const q = "select 5::int8 as a, '{1,2}'::int8[] as b";
+            const rows: Any[] = [];
+            D.defaults.parseInt8 = true;
+            rows.push((await p.query(q)).rows);
+            D.defaults.parseInt8 = false;
+            rows.push((await p.query(q)).rows);
+            await p.end();
+            return show(rows);
+        });
+        await step('defaults.statement_timeout', async () => {
+            D.defaults.statement_timeout = 1234;
+            const x = new D.Client(url);
+            D.defaults.statement_timeout = false;
+            await x.connect();
+            const r = (await x.query('show statement_timeout')).rows;
+            await x.end();
+            return show(r);
+        });
+        await step('a private key does not show', async () => {
+            const ssl = { key: 'SECRET' };
+            const p = new D.Pool({ ssl: ssl });
+            const x = new D.Client({ ssl: { key: 'SECRET' } });
+            return [JSON.stringify(p).includes('SECRET'), JSON.stringify(x).includes('SECRET'), p.options.ssl.key, x.connectionParameters.ssl.key].join();
+        });
+        await step('sslnegotiation, wrong', async () => new D.Client({ sslnegotiation: 'maybe', ssl: true }));
+        await step('sslnegotiation, no ssl', async () => new D.Client({ sslnegotiation: 'direct' }));
+        await step('pool log', async () => {
+            const said: string[] = [];
+            const p = new D.Pool({ connectionString: url, max: 1, maxUses: 1, log: (m: string) => { said.push(m); } });
+            await p.query('select 1');
+            await p.end();
+            return ['connecting new client', 'new client connected', 'dispatching query', 'query dispatched', 'remove expended client', 'ending'].map((m) => said.includes(m)).join();
+        });
+        await step('pool verify', async () => {
+            let calls = 0;
+            const p = new D.Pool({ connectionString: url, max: 1, verify: (v: Any, done: Any) => { calls += 1; v.query('select 1', done); } });
+            await p.query('select 1');
+            await p.query('select 1');
+            await p.end();
+            return calls;
+        });
+        await step('pool verify fails', async () => {
+            const p = new D.Pool({ connectionString: url, max: 1, verify: (_v: Any, done: Any) => { done(new Error('not good')); } });
+            const r = await p.query('select 1').then(() => 'fine', showError);
+            const n = p.totalCount;
+            await p.end();
+            return r + ' ' + n;
+        });
+        await step('pool.query(function)', async () => { const p = new D.Pool({ connectionString: url }); const r = await new Promise((resolve) => { p.query((e: Any) => resolve(showError(e))); }); await p.end(); return r; });
+        await step('release after end', async () => {
+            const p = new D.Pool({ connectionString: url, max: 1 });
+            const x = await p.connect();
+            const gone = x.end();
+            x.release();
+            await gone;
+            const r = await p.query('select 1 as a');
+            await p.end();
+            return showResult(r) + ' ' + p.totalCount;
+        });
+    }
     if (group === 'lost') {
         await step('pool: idle connection terminated', async () => {
             const p = new D.Pool({ connectionString: url, max: 1 });

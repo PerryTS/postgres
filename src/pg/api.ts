@@ -1,5 +1,6 @@
 // What `import ... from '@perryts/postgres/pg'` offers.
 
+import { defaults } from './config';
 import * as registry from './types';
 import type { TypeFormat, TypeParser } from './types';
 import { escapeIdentifier, escapeLiteral, prepareValue } from './utils';
@@ -19,6 +20,8 @@ export { defaults } from './config';
 export type { ClientConfig, Defaults, PoolConfig, SslConfig } from './config';
 export { DatabaseError } from './errors';
 export type { NoticeMessage } from './errors';
+export { Query } from './event-query';
+export type { QueryEvents } from './event-query';
 export { Pool } from './pool';
 export type { PoolClient, PoolEvents, PoolOptions } from './pool';
 export type { QueryArrayConfig, QueryConfig, QueryJsonConfig } from './query';
@@ -27,6 +30,18 @@ export type { FieldDef } from './result';
 export { TypeOverrides } from './types';
 export type { CustomTypesConfig, TypeFormat, TypeParser } from './types';
 export { escapeIdentifier, escapeLiteral };
+
+// `defaults.parseInt8 = true`, as in pg.
+Object.defineProperty(defaults, 'parseInt8', {
+    enumerable: true,
+    configurable: true,
+    get: (): undefined => undefined,
+    set: (on: boolean): void => {
+        registry.setTypeParser(20, 'text', on ? registry.getTypeParser(23) : registry.parseBigInteger);
+        registry.setTypeParser(1016, 'text', on ? registry.getTypeParser(1007) : bigIntegers);
+    },
+});
+const bigIntegers = registry.getTypeParser(1016);
 
 /** Parsers for every client; see `Client.setTypeParser` for just one. */
 export const types = {

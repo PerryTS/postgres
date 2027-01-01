@@ -113,6 +113,9 @@ export interface ConnectOptions {
          *  `servername`, ...). Node.js and Bun only; a program compiled by
          *  Perry refuses to connect rather than ignore them. */
         tls?: Record<string, unknown>;
+        /** Start TLS at once instead of asking first (`sslnegotiation=direct`).
+         *  Needs PostgreSQL 17; Node.js only. */
+        direct?: boolean;
     };
     /** TCP keep-alive: true, or the idle time in milliseconds before the
      *  first probe. Off by default. */
@@ -405,6 +408,12 @@ export class Connection {
         return st !== undefined && !st.broken && st.status !== 'closed';
     }
 
+    /** The socket, for programs that reach for it as in pg. @internal */
+    get stream(): Socket | null {
+        const st = CONN_STATES.get(this._id);
+        return st !== undefined ? st.sock : null;
+    }
+
     /** Clean shutdown. Sends Terminate ('X'), then closes the socket. */
     close(): Promise<void> {
         return closeConnection(this._id);
@@ -676,6 +685,10 @@ function onSocketConnect(id: number): void {
     }
     tuneSocket(st.sock, st.opts.keepAlive);
     if (st.opts.ssl !== undefined && st.opts.ssl.mode !== 'disable') {
+        if (st.opts.ssl.direct === true) {
+            startTls(id);
+            return;
+        }
         // Postgres negotiates TLS mid-stream: send SSLRequest on plain TCP,
         // read one byte ('S' or 'N'), then upgrade if 'S'.
         st.status = 'ssl-requesting';
@@ -731,6 +744,8 @@ function onSocketData(id: number, chunk: Buffer): void {
             // By far the most frequent message; skip the dispatch below.
             if (st.sink !== null) {
                 st.sink.row(buf, bytes, start, end);
+            } else if (st.hooks !== null) {
+                unexpected(id, type);
             } else if (st.pending !== null) {
                 st.pending.rowsRaw.push(decodeDataRow(buf.subarray(start, end)));
             }
@@ -739,8 +754,20 @@ function onSocketData(id: number, chunk: Buffer): void {
         if (type === BACKEND_COPY_DATA) {
             if (st.sink !== null && st.sink.copyData !== undefined) {
                 st.sink.copyData(buf, start, end);
+            } else if (st.sink === null && st.hooks !== null) {
+                unexpected(id, type);
             }
             return true;
+        }
+        if (st.sink !== null) {
+            // Part of every answer; no view of the payload is needed.
+            if (type === BACKEND_COMMAND_COMPLETE) {
+                st.sink.complete(buf.toString('utf8', start, end - 1));
+                return true;
+            }
+            if (type === BACKEND_BIND_COMPLETE || type === BACKEND_CLOSE_COMPLETE) {
+                return true;
+            }
         }
         handleMessage(id, type, buf.subarray(start, end));
         return st.status !== 'closed';
@@ -765,6 +792,29 @@ function handleSSLNegotiationByte(id: number, chunk: Buffer): void {
     }
     const first = chunk.readUInt8(0);
     if (first === 0x53) {
+        startTls(id);
+        return;
+    }
+    if (first === 0x4E) {
+        // Server refuses TLS. Fail iff the caller required it; in practice
+        // we only reach this code path when ssl was requested, so always fail.
+        const mode = st.opts.ssl !== undefined ? st.opts.ssl.mode : 'disable';
+        const err = new Error(
+            st.hooks !== null
+                ? 'The server does not support SSL connections'
+                : "server does not support SSL but sslmode='" + mode + "'"
+        );
+        failStartup(id, err);
+        st.sock.destroy();
+        return;
+    }
+    failStartup(id, new Error('unexpected SSL negotiation byte: 0x' + first.toString(16)));
+    st.sock.destroy();
+}
+
+function startTls(id: number): void {
+    const st = CONN_STATES.get(id);
+    if (st !== undefined) {
         st.status = 'ssl-upgrading';
         const mode = st.opts.ssl !== undefined ? st.opts.ssl.mode : 'disable';
         const verify = mode === 'verify-ca' || mode === 'verify-full';
@@ -792,23 +842,7 @@ function handleSSLNegotiationByte(id: number, chunk: Buffer): void {
         // to a fire-and-forget async helper so this sync function still
         // returns void.
         runUpgrade(id, st.opts.host, verify);
-        return;
     }
-    if (first === 0x4E) {
-        // Server refuses TLS. Fail iff the caller required it; in practice
-        // we only reach this code path when ssl was requested, so always fail.
-        const mode = st.opts.ssl !== undefined ? st.opts.ssl.mode : 'disable';
-        const err = new Error(
-            st.hooks !== null
-                ? 'The server does not support SSL connections'
-                : "server does not support SSL but sslmode='" + mode + "'"
-        );
-        failStartup(id, err);
-        st.sock.destroy();
-        return;
-    }
-    failStartup(id, new Error('unexpected SSL negotiation byte: 0x' + first.toString(16)));
-    st.sock.destroy();
 }
 
 /**
@@ -918,6 +952,25 @@ function onSocketClose(id: number): void {
 // ─── Frame dispatch ──────────────────────────────────────────────────────────
 
 
+/** The pg entry reports an answer nobody asked for: the client and the server
+ *  disagree about what comes next, so the connection is of no more use. */
+function unexpected(id: number, t: number): boolean {
+    let name = '';
+    if (t === BACKEND_PARSE_COMPLETE) name = 'parseComplete';
+    else if (t === BACKEND_COMMAND_COMPLETE) name = 'commandComplete';
+    else if (t === BACKEND_ROW_DESCRIPTION) name = 'rowDescription';
+    else if (t === BACKEND_DATA_ROW) name = 'dataRow';
+    else if (t === BACKEND_PORTAL_SUSPENDED) name = 'portalSuspended';
+    else if (t === BACKEND_EMPTY_QUERY_RESPONSE) name = 'emptyQuery';
+    else if (t === BACKEND_COPY_IN_RESPONSE) name = 'copyInResponse';
+    else if (t === BACKEND_COPY_DATA) name = 'copyData';
+    if (name === '') {
+        return false;
+    }
+    onSocketError(id, new Error('Received unexpected ' + name + ' message from backend.'));
+    return true;
+}
+
 function handleMessage(id: number, t: number, payload: Buffer): void {
     const st = CONN_STATES.get(id);
     if (st === undefined) {
@@ -931,10 +984,6 @@ function handleMessage(id: number, t: number, payload: Buffer): void {
         }
         if (t === BACKEND_ROW_DESCRIPTION) {
             sink.fields(payload);
-            return;
-        }
-        if (t === BACKEND_COMMAND_COMPLETE) {
-            sink.complete(decodeCommandComplete(payload).tag);
             return;
         }
         if (t === BACKEND_NO_DATA && sink.noData !== undefined) {
@@ -953,6 +1002,9 @@ function handleMessage(id: number, t: number, payload: Buffer): void {
             sink.copyIn();
             return;
         }
+    }
+    if (sink === null && st.hooks !== null && unexpected(id, t)) {
+        return;
     }
     if (t === BACKEND_AUTH) {
         handleAuth(id, decodeAuthentication(payload));
@@ -995,8 +1047,12 @@ function handleMessage(id: number, t: number, payload: Buffer): void {
         handleNoticeResponse(id, payload);
     } else if (t === BACKEND_NOTIFICATION) {
         handleNotification(id, payload);
+    } else if (st.hooks !== null && st.status === 'authenticating') {
+        // Not a Postgres server, most likely.
+        failStartup(id, new Error('received invalid response: ' + t.toString(16)));
+        st.sock.destroy();
     }
-    // Unrecognized message types are ignored — forward-compat with future
+    // Later, unrecognized message types are ignored — forward-compat with future
     // Postgres versions that add new response types.
 }
 

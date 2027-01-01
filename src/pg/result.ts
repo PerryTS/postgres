@@ -3,7 +3,7 @@
 // common types are read without a string or a function call in between, and
 // nothing but the row itself is allocated.
 
-import { decodeRowDescription } from '../protocol/decoder';
+import { decodeRowDescription, type FieldDescription } from '../protocol/decoder';
 import { isPerry } from '../transport/net-socket';
 import {
     getTypeParser,
@@ -45,6 +45,11 @@ export class Result {
 
     constructor(rowMode?: string) {
         this.rowAsArray = rowMode === 'array';
+    }
+
+    /** For 'row' listeners that collect the rows themselves. */
+    addRow(row: unknown): void {
+        this.rows.push(row);
     }
 
     /** Command tag: `SELECT 5`, `INSERT 0 1`, `CREATE TABLE`. */
@@ -93,6 +98,8 @@ function readerFor(parser: TypeParser): number {
     return READ_PARSER;
 }
 
+const NO_BYTES: Uint8Array = new Uint8Array(0);
+
 type Row = Record<string, unknown>;
 type RowMaker = (values: unknown[]) => Row;
 
@@ -132,16 +139,52 @@ function rowMaker(names: string[]): RowMaker | null {
     return maker;
 }
 
+interface Columns {
+    readonly described: FieldDescription[];
+    readonly names: string[];
+    /** A column called `__proto__` cannot simply be assigned. */
+    readonly plainNames: boolean;
+    /** Not made before rows are asked for as objects. */
+    maker: RowMaker | null | undefined;
+}
+
+const COLUMNS = new Map<string, Columns>();
+
+/** A program sends the same queries again and again: the description of their
+ *  columns is taken apart once. Parsers are not kept; they may change. */
+function columnsOf(payload: Buffer): Columns {
+    const key = payload.length <= 2000 ? payload.toString('latin1') : '';
+    if (key !== '') {
+        const known = COLUMNS.get(key);
+        if (known !== undefined) {
+            return known;
+        }
+    }
+    const described = decodeRowDescription(payload);
+    const names: string[] = [];
+    for (let i = 0; i < described.length; i++) {
+        names.push(described[i].name);
+    }
+    const columns: Columns = {
+        described: described, names: names, plainNames: names.indexOf('__proto__') < 0, maker: undefined,
+    };
+    if (key !== '') {
+        if (COLUMNS.size >= 500) {
+            COLUMNS.clear(); // queries with generated column names
+        }
+        COLUMNS.set(key, columns);
+    }
+    return columns;
+}
+
 /** Turns the DataRow messages of one result into rows. */
 export class RowReader {
     readonly fields: FieldDef[] = [];
-    protected readonly names: string[] = [];
+    protected readonly names: string[];
     protected readonly kinds: number[] = [];
     private readonly parsers: TypeParser[] = [];
     private readonly asArray: boolean;
     private readonly maker: RowMaker | null;
-    private readonly template: Row = {};
-    /** A column called `__proto__` cannot simply be assigned. */
     private readonly plainNames: boolean;
     private readonly values: unknown[] = [];
     // The previous text of each column and where it came from: many columns
@@ -163,8 +206,9 @@ export class RowReader {
     private utcDayMs: number = 0;
 
     constructor(payload: Buffer, types: CustomTypesConfig | undefined, asArray: boolean) {
-        const described = decodeRowDescription(payload);
-        const none: Uint8Array = new Uint8Array(0);
+        const columns = columnsOf(payload);
+        const described = columns.described;
+        this.names = columns.names;
         for (let i = 0; i < described.length; i++) {
             const d = described[i];
             const oid = d.typeOid >>> 0;
@@ -180,23 +224,20 @@ export class RowReader {
             const parser = types !== undefined
                 ? types.getTypeParser(oid, 'text') as TypeParser
                 : getTypeParser(oid, 'text');
-            this.names.push(d.name);
             this.parsers.push(parser);
             this.kinds.push(readerFor(parser));
             this.values.push(null);
             this.lastText.push('');
-            this.lastBytes.push(none);
+            this.lastBytes.push(NO_BYTES);
             this.lastStart.push(0);
             this.lastLength.push(-1);
         }
         this.asArray = asArray;
-        this.maker = asArray ? null : rowMaker(this.names);
-        this.plainNames = this.names.indexOf('__proto__') < 0;
-        if (this.maker === null && !asArray && this.plainNames) {
-            for (let i = 0; i < this.names.length; i++) {
-                this.template[this.names[i]] = null;
-            }
+        if (!asArray && columns.maker === undefined) {
+            columns.maker = rowMaker(columns.names);
         }
+        this.maker = asArray || columns.maker === undefined ? null : columns.maker;
+        this.plainNames = columns.plainNames;
     }
 
     read(buf: Buffer, bytes: Uint8Array, start: number, end: number): Row | unknown[] {

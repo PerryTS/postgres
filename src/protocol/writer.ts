@@ -91,9 +91,12 @@ export function writeCancelRequest(backendPid: number, secretKey: number): Buffe
  * ReadyForQuery for each semicolon-separated statement.
  */
 export function writeQuery(sql: string): Buffer {
-    const payload = Buffer.alloc(cstringByteLen(sql));
-    encodeCString(sql, payload, 0);
-    return writeFrame(FRONTEND_QUERY, payload);
+    const length = cstringByteLen(sql);
+    const out = Buffer.allocUnsafe(5 + length);
+    out.writeUInt8(FRONTEND_QUERY, 0);
+    out.writeInt32BE(4 + length, 1);
+    encodeCString(sql, out, 5);
+    return out;
 }
 
 // ─── Extended query protocol ─────────────────────────────────────────────────

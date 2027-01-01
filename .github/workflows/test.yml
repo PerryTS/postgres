@@ -91,6 +91,24 @@ jobs:
           PG_RESTART_CMD: docker restart ${{ job.services.postgres.id }}
         run: node tests-pg/compare.mjs --runtime $RUNTIME restart
 
+  # node-postgres' own tests, with this driver in the place of pg.
+  official:
+    name: The tests of pg itself
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: PostgreSQL
+        run: PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
+      - run: node tests-pg/official.mjs
+
   perry:
     name: Perry, PostgreSQL of the runner
     runs-on: ubuntu-latest

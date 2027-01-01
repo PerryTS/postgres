@@ -17,10 +17,11 @@ import {
 } from '../connection';
 import type { PgNotice } from '../notice';
 import type { Notification as CoreNotification, TxnStatus } from '../protocol/decoder';
-import { resolveConfig, toConnectOptions, type ClientConfig, type ResolvedConfig } from './config';
+import { resolveConfig, toConnectOptions, hideKey, type ClientConfig, type ResolvedConfig } from './config';
 import { databaseError, noticeMessage, type NoticeMessage } from './errors';
+import { Query as EventQuery } from './event-query';
 import {
-    Query,
+    QueryOperation,
     type Link,
     type Operation,
     type OperationSource,
@@ -80,6 +81,18 @@ export interface ClientEvents {
     notification: [message: Notification];
 }
 
+/** `promise` as the class the application asked for. */
+export function promiseAs<T>(promise: Promise<T>, asked: PromiseConstructorLike | undefined): Promise<T> {
+    if (asked === undefined || asked === null) {
+        return promise;
+    }
+    return (asked as unknown as PromiseConstructor).resolve(promise);
+}
+
+function nothing(): void {
+    // An error nobody needs to hear of.
+}
+
 /** Report an error with the stack of the code that asked, not of the socket. */
 export function ownStack(err: unknown): never {
     const capture = (Error as { captureStackTrace?: (target: object) => void }).captureStackTrace;
@@ -90,6 +103,9 @@ export function ownStack(err: unknown): never {
 }
 
 export class Client extends EventEmitter<ClientEvents> implements Link {
+    /** `new Client.Query(...)`, the same as `new Query(...)`. */
+    static readonly Query: typeof EventQuery = EventQuery;
+
     readonly user: string | undefined;
     readonly database: string | undefined;
     readonly port: number;
@@ -98,6 +114,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     processID: number | null = null;
     secretKey: number | null = null;
     ssl: ResolvedConfig['ssl'];
+    readonly pipeline: boolean;
     /** Set by the pool. */
     release!: (err?: Error | boolean) => void;
 
@@ -114,6 +131,11 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     private connecting: boolean = false;
     private connected: boolean = false;
     private connectCallback: ((err: Error | null) => void) | null = null;
+    /** What connect() returned, until it is settled. */
+    private connectPromise: Promise<this> | null = null;
+    /** Terminate is on its way. */
+    private closeSent: boolean = false;
+    private readonly promiseClass: PromiseConstructorLike | undefined;
     private connectTimer: ReturnType<typeof setTimeout> | null = null;
     private readyForQuery: boolean = false;
     private hasExecuted: boolean = false;
@@ -131,13 +153,21 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         this.database = settings.database;
         this.port = settings.port;
         this.host = settings.host;
-        this.ssl = settings.ssl === false || settings.ssl === true ? settings.ssl : { ...settings.ssl };
-        if (typeof this.ssl === 'object' && this.ssl.key !== undefined) {
-            Object.defineProperty(this.ssl, 'key', { enumerable: false });
-        }
+        this.ssl = settings.ssl === false || settings.ssl === true ? settings.ssl : hideKey(settings.ssl);
         const c = config !== undefined && config !== null && typeof config !== 'string' ? config : {};
         this.typeOverrides = new TypeOverrides(c.types);
+        this.pipeline = !!c.pipeline;
+        this.promiseClass = c.Promise;
         this.connectionTimeoutMillis = c.connectionTimeoutMillis ? Number(c.connectionTimeoutMillis) : 0;
+    }
+
+    /** The settings in use, for programs that look them up. */
+    get connectionParameters(): ResolvedConfig {
+        return this.settings;
+    }
+
+    get password(): ResolvedConfig['password'] {
+        return this.settings.password;
     }
 
     // ─── Connecting ──────────────────────────────────────────────────────
@@ -149,7 +179,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
             this.startConnecting(callback);
             return;
         }
-        return new Promise<this>((resolve, reject) => {
+        const promise = new Promise<this>((resolve, reject) => {
             this.startConnecting((err: Error | null) => {
                 if (err) {
                     reject(err);
@@ -158,6 +188,10 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
                 }
             });
         });
+        if (this.connecting) {
+            this.connectPromise = promise;
+        }
+        return promiseAs(promise, this.promiseClass);
     }
 
     private startConnecting(callback: (err: Error | null) => void): void {
@@ -197,10 +231,8 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     }
 
     private openSocket(password: string | undefined): void {
-        if (this._ending || this.connectCallback === null) {
-            // end() or the timeout came first.
-            this.failConnecting(new Error('Connection terminated'));
-            return;
+        if (this.connectCallback === null) {
+            return; // end() or the timeout came first
         }
         const conn = startConnection(toConnectOptions(this.settings, password), {
             ready: (status: TxnStatus) => { this.handleConnected(status); },
@@ -408,6 +440,13 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
             params = values as unknown[];
         }
         const settings = typeof config === 'string' ? { text: config } : config;
+        if (config instanceof EventQuery) {
+            if (config.callback === undefined) {
+                config.callback = done;
+            }
+            this.enqueue(config._operation(this, this.typeOverrides));
+            return config;
+        }
         if (typeof settings._operation === 'function') {
             const operation = (config as OperationSource)._operation(this, this.typeOverrides);
             if (done !== undefined) {
@@ -427,19 +466,19 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
             if (typeof done !== 'function') {
                 throw new TypeError('callback is not a function');
             }
-            this.enqueue(new Query(settings, params, this.typeOverrides, this, done));
+            this.enqueue(new QueryOperation(settings, params, this.typeOverrides, this, done));
             return undefined;
         }
-        return new Promise((resolve, reject) => {
+        return promiseAs(new Promise((resolve, reject) => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            this.enqueue(new Query(settings, params, this.typeOverrides, this, (err: any, result: any) => {
+            this.enqueue(new QueryOperation(settings, params, this.typeOverrides, this, (err: any, result: any) => {
                 if (err) {
                     reject(err);
                 } else {
                     resolve(result);
                 }
             }));
-        }).catch(ownStack);
+        }).catch(ownStack), this.promiseClass);
     }
 
     private enqueue(query: Operation): void {
@@ -453,6 +492,9 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
                     this.queryQueue.splice(at, 1);
                 }
                 query.fail(new Error('Query read timeout'));
+                if (at < 0 && this.pipeline && this.connection !== null) {
+                    destroyConnection(this.connection, null); // as in pg with this option
+                }
             }, timeout);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             query.callback = (err: any, result: any) => {
@@ -479,18 +521,34 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     end(callback?: () => void): Promise<void> | void {
         this._ending = true;
         if (callback === undefined) {
-            return new Promise<void>((resolve) => { this.finish(resolve); });
+            return promiseAs(new Promise<void>((resolve) => { this.finish(resolve); }), this.promiseClass);
         }
         this.finish(callback);
     }
 
     private finish(callback: () => void): void {
         const conn = this.connection;
+        if (this.connecting && this.connectPromise !== null) {
+            // Who awaits connect() hears of it; who does not, need not.
+            this.connectPromise.catch(nothing);
+        }
         if (conn === null || this._ended) {
+            if (this.connecting) {
+                this.failConnecting(new Error('Connection terminated'));
+            }
             callback();
             return;
         }
         conn.on('close', callback);
+        if (this.closeSent) {
+            return;
+        }
+        if (this.pipeline && this._queryable && (this.activeQuery !== null || this.queryQueue.length > 0)) {
+            // As in pg: with this option the queries already given are answered first.
+            this.once('drain', () => { this.closeSent = true; conn.close(); });
+            return;
+        }
+        this.closeSent = true;
         if (!this._queryable || this.connecting || this.activeQuery !== null) {
             if (this.connecting) {
                 this.failConnecting(new Error('Connection terminated'));

@@ -61,9 +61,13 @@ export function isNodeLike(): boolean {
 
 /** A program compiled by Perry, also when it presents itself as Node. */
 export function isPerry(): boolean {
-    const g = globalThis as { process?: { versions?: { perry?: string } } };
-    return !isNodeLike() || typeof (g.process as { versions: { perry?: string } }).versions.perry === 'string';
+    if (perry === null) {
+        const g = globalThis as { process?: { versions?: { perry?: string } } };
+        perry = !isNodeLike() || typeof (g.process as { versions: { perry?: string } }).versions.perry === 'string';
+    }
+    return perry;
 }
+let perry: boolean | null = null;
 
 /**
  * Open a plain TCP socket. Returns immediately — `'connect'` fires

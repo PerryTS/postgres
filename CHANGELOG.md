@@ -10,6 +10,9 @@
   **`pg-copy-streams`** — the packages of those names, for the `pg` entry.
 - `rowMode: 'json'` in the `pg` entry: the rows as JSON bytes, without building
   rows first. `pg` does not have it.
+- In the `pg` entry: `new Query()` with its `row`, `end` and `error` events,
+  `sslnegotiation=direct`, the pool options `log` and `verify`, the option
+  `Promise`, and the rest of `defaults`, `parseInt8` included.
 - `ConnectOptions.options` (also `options=` in a URL and `PGOPTIONS`),
   `startupParams` and `keepAlive`; `Connection.isOpen()` and the `close` event.
 - A host that starts with `/` is the directory of a Unix-domain socket.

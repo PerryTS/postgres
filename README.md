@@ -344,7 +344,8 @@ described above. The `pg` entry follows `pg` instead:
 `connectionTimeoutMillis`, `maxUses`, ...), `Client` (events, callbacks, named
 statements, `rowMode: 'array'`), `types.setTypeParser`, `statement_timeout`,
 `query_timeout` and `options=` in the URL work as in `pg`. `tests-pg/` sends
-the same calls through both packages and compares the answers.
+the same calls through both packages and compares the answers, and
+`tests-pg/official.mjs` runs the test suites of `pg` itself on this driver.
 
 ### Large results and COPY
 
@@ -406,10 +407,14 @@ bytes, divided by that of `pg` with `JSON.stringify` (CI, Linux):
 ### What differs from `pg`
 
 - Refused with an error, not ignored: `binary`, `stream`, `replication`,
-  `enableChannelBinding`, `sslnegotiation=direct`, a `client_encoding` other
-  than UTF-8, and other packages' query objects with `submit()`.
-- Not read: `~/.pgpass`, `defaults.parseInputDatesAsUTC`, `defaults.parseInt8`
-  (use `types.setTypeParser(20, ...)`). There is no `pg.native`.
+  `enableChannelBinding`, a `client_encoding` other than UTF-8, and other
+  packages' query objects with `submit()`.
+- Not read: `~/.pgpass` and `defaults.parseInputDatesAsUTC`. There is no
+  `pg.native`.
+- `pipeline: true` is accepted, but queries still go out one at a time.
+- Parsers are set on `types` of this package; those set on the `pg-types`
+  package have no effect here.
+- `client.connection` is not the object of `pg`; only its `stream` is there.
 - `?ssl=false` in a URL means no TLS. `pg` takes the word for a true value.
 - `COPY ... FROM STDIN` sent with parameters fails; `pg` never answers.
 

@@ -14,7 +14,7 @@ const option = (name, fallback) => {
 };
 const runtime = option('--runtime', 'node');
 const native = option('--ours', '');
-const groups = args.length > 0 ? args : ['values', 'params', 'results', 'types', 'pool', 'client', 'lost', 'cursor', 'copy'];
+const groups = args.length > 0 ? args : ['values', 'params', 'results', 'types', 'pool', 'client', 'api', 'lost', 'cursor', 'copy'];
 const zones = ['Asia/Taipei', 'America/New_York'];
 
 const out = join(here, 'out');

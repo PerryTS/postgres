@@ -14,6 +14,8 @@ export const Client: typeof pg.Client = pg.Client;
 export type Client = pg.Client;
 export const ClientBase: typeof pg.Client = pg.Client;
 export type ClientBase = pg.Client;
+export const Query: typeof pg.Query = pg.Query;
+export type Query = pg.Query;
 export {
     DatabaseError,
     Result,
