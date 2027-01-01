@@ -556,11 +556,33 @@ export async function compare(D: Any, group: string): Promise<void> {
         await step('Query is returned', async () => { const q = new D.Query('select 1'); const same = c.query(q) === q; await c.query('select 2'); return same; });
         await step('Query without a row listener keeps rows', () => new Promise((resolve) => { const q = c.query(new D.Query('select 1 as a')); q.on('end', (r: Any) => resolve(showResult(r))); }));
         await step('Query properties', async () => { const q = new D.Query({ text: 'select $1', values: [1], name: 'x' }); return [q.text, show(q.values), q.name, D.Client.Query === D.Query].join(); });
+        await step('drain after two queries that cannot be sent', () => new Promise((resolve) => {
+            c.query({ text: {} }, (first: Any) => {
+                c.query({}, (second: Any) => { c.once('drain', () => resolve(showError(first) + ' ' + showError(second))); });
+            });
+        }));
         await step('named query without text', async () => showResult(await c.query({ name: 'empty', text: null })));
         await c.end();
         await step('end twice', async () => { const x = new D.Client(url); await x.connect(); const first = x.end(); await x.end(); await first; return 'ended'; });
         await step('end before connect', async () => { const x = new D.Client(url); await x.end(); await x.connect(); await x.end(); return 'connected and ended'; });
         await step('end while connecting, nobody waits', async () => { const x = new D.Client(url); x.connect(); x.end(); await sleep(300); return 'nothing thrown'; });
+        await step('query and end in the connect callback', async () => {
+            const x = new D.Client(url);
+            const table = 'never_' + process.pid;
+            const seen = await new Promise((resolve) => {
+                x.connect(() => {
+                    x.query('create table ' + table + ' (a int)', (e: Any) => resolve(e ? showError(e) : 'done'));
+                    x.end();
+                });
+            });
+            const y = new D.Client(url);
+            await y.connect();
+            await sleep(100);
+            const made = (await y.query('select to_regclass($1) as t', [table])).rows[0].t;
+            await y.query('drop table if exists ' + table);
+            await y.end();
+            return seen + ' ' + show(made);
+        });
         await step('pipeline, end waits', async () => { const x = new D.Client({ connectionString: url, pipeline: true }); await x.connect(); const q = [x.query('select 1 as a'), x.query('select 2 as a')]; const e = x.end(); const r = await Promise.all(q); await e; return [x.pipeline, r[0].rows[0].a, r[1].rows[0].a].join(); });
         class Own<T> extends Promise<T> {}
         await step('Promise option', async () => {

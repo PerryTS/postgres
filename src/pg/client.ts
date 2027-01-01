@@ -294,13 +294,14 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         this.processID = conn.backendPid;
         this.secretKey = conn.secretKey;
         this.setTransactionStatus(status);
-        this.readyForQuery = true;
         const callback = this.connectCallback;
         this.connectCallback = null;
         if (callback !== null) {
             callback(null);
         }
         this.emit('connect');
+        // Not earlier: a query followed by end() in the callback is not sent.
+        this.readyForQuery = true;
         this.sendNext();
     }
 
@@ -415,7 +416,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     }
 
     private sendNext(): void {
-        if (!this.readyForQuery || !this._queryable) {
+        if (!this.readyForQuery || !this._queryable || this.closeSent) {
             return;
         }
         const query = this.queryQueue.shift();
@@ -431,8 +432,10 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         try {
             bytes = query.prepare(query.name ? this.statements.get(query.name) : undefined);
         } catch (e) {
+            this.readyForQuery = false; // what the callback asks for waits behind it
             process.nextTick(() => {
                 query.fail(e);
+                this.readyForQuery = true;
                 this.sendNext();
             });
             return;

@@ -12,10 +12,8 @@ import { fileURLToPath } from 'node:url';
 // What does not pass here, and how many tests of the file do. A file with a plain script stops at its first failure.
 const INTERNAL = 'reaches into the private parts of pg';
 const KNOWN = {
-    'pg/test/integration/client/error-handling-tests.js': [14, INTERNAL + ' (client.connection.emit)'],
     'pg/test/integration/client/huge-numeric-tests.js': [0, 'sets parsers on the pg-types package; here they are set on `types`'],
     'pg/test/integration/client/pipeline-portal-tests.js': [0, 'pg refuses cursors with `pipeline: true`; here they run'],
-    'pg/test/integration/client/query-error-handling-prepared-statement-tests.js': [1, 'counts the server processes the test before it left behind'],
     'pg-pool/test/index.js': [18, 'the option `binary`, which is refused here'],
     'pg-cursor/test/close.js': [5, INTERNAL + ' (client.connection.sync)'],
     'pg-cursor/test/late-messages.js': [0, INTERNAL + ' (cursor.submit with a made-up connection)'],

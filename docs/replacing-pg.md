@@ -112,7 +112,7 @@ with a program compiled by the current release of Perry.
 
 `tests-pg/official.mjs` runs the test suites of `pg` 8.23.1, `pg-pool`,
 `pg-cursor`, `pg-query-stream` and `pg-copy-streams` with this driver in their
-place. Of the 460 tests that pass with the originals, 443 pass here. The files
-with the other 17 are listed at the top of that script, each with its reason;
+place. Of the 460 tests that pass with the originals, 445 pass here. The files
+with the other 15 are listed at the top of that script, each with its reason;
 most use the private parts of `pg`. With the original cursor and stream
 packages on a client of this one, all 140 of their tests pass.

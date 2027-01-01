@@ -13,6 +13,8 @@
 - In the `pg` entry: `new Query()` with its `row`, `end` and `error` events,
   `sslnegotiation=direct`, the pool options `log` and `verify`, the option
   `Promise`, and the rest of `defaults`, `parseInt8` included.
+- A query followed by `end()` in the callback of `connect()` is refused, as in
+  `pg`; it was sent before. `drain` no longer comes between two refused queries.
 - Query objects with a `submit()` method, such as the original `pg-cursor` and
   `pg-query-stream`, run on a client of the `pg` entry.
 - `ConnectOptions.options` (also `options=` in a URL and `PGOPTIONS`),
