@@ -56,15 +56,16 @@ still uses `pg` in one place needs them in both.
 - **Parsers set on the `pg-types` package** have no effect here. Set them on
   `types` of this package.
 - **The inside of a client.** `client.connection` is another object than in
-  `pg`; only `client.connection.stream` is there.
+  `pg`, with the part that query objects with a `submit()` method use.
 - **Libraries that import `pg` themselves** go on using `pg`. Those that take
-  a pool or client from you call it like your own code does, but they have not
-  been tested here; run their tests or yours.
+  a pool or client from you call it like your own code does. The original
+  `pg-cursor`, `pg-query-stream` and `pg-copy-streams` work on a client of
+  this package. Queries, transactions and streams of Knex 3.3 and TypeORM 1.1
+  gave the same answers as with `pg` in a short test; run your own as well.
 
 These are refused with an error, so a first run shows them: `binary`,
-`stream`, `replication`, `enableChannelBinding`, a
-`client_encoding` other than UTF-8, and query objects of other packages (those
-with a `submit()` method). `copyStreams.both` and `cursor.end()` do not exist.
+`stream`, `replication`, `enableChannelBinding`, and a `client_encoding` other
+than UTF-8. `copyStreams.both` and `cursor.end()` do not exist.
 
 ## 4. Test, then switch step by step
 
@@ -111,6 +112,7 @@ with a program compiled by the current release of Perry.
 
 `tests-pg/official.mjs` runs the test suites of `pg` 8.23.1, `pg-pool`,
 `pg-cursor`, `pg-query-stream` and `pg-copy-streams` with this driver in their
-place. Of the 460 tests that pass with the originals, 439 pass here. The files
-with the other 21 are listed at the top of that script, each with its reason;
-most use the private parts of `pg`.
+place. Of the 460 tests that pass with the originals, 443 pass here. The files
+with the other 17 are listed at the top of that script, each with its reason;
+most use the private parts of `pg`. With the original cursor and stream
+packages on a client of this one, all 140 of their tests pass.

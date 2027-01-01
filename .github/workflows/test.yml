@@ -108,6 +108,9 @@ jobs:
       - name: PostgreSQL
         run: PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
       - run: node tests-pg/official.mjs
+      - name: The original cursor and streams on this client
+        if: ${{ !cancelled() }}
+        run: node tests-pg/official.mjs --originals && node tests-pg/others.mjs
 
   perry:
     name: Perry, PostgreSQL of the runner

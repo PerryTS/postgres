@@ -31,6 +31,7 @@ import {
     type QueryConfig,
 } from './query';
 import type { FieldDef } from './result';
+import { PgConnection, Submitted, type Submittable } from './submit';
 import { TypeOverrides, type TypeFormat, type TypeParser } from './types';
 import { escapeIdentifier, escapeLiteral } from './utils';
 
@@ -125,9 +126,11 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     /** @internal */ _poolUseCount: number = 0;
 
     private readonly settings!: ResolvedConfig;
+    /** Made when somebody asks for `client.connection`. */
+    private outside!: PgConnection | null;
     private readonly typeOverrides: TypeOverrides;
     private readonly connectionTimeoutMillis: number;
-    private connection: Connection | null = null;
+    private core: Connection | null = null;
     private connecting: boolean = false;
     private connected: boolean = false;
     private connectCallback: ((err: Error | null) => void) | null = null;
@@ -149,6 +152,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         const settings = resolveConfig(config);
         // Keep the password and keys out of console.log(client).
         Object.defineProperty(this, 'settings', { value: settings, enumerable: false });
+        Object.defineProperty(this, 'outside', { value: null, enumerable: false, writable: true });
         this.user = settings.user;
         this.database = settings.database;
         this.port = settings.port;
@@ -164,6 +168,26 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     /** The settings in use, for programs that look them up. */
     get connectionParameters(): ResolvedConfig {
         return this.settings;
+    }
+
+    /** For query objects of other packages (see submit.ts). Of pg's own, it
+     *  has what such objects use. */
+    get connection(): PgConnection {
+        if (this.outside === null) {
+            const connection = new PgConnection({
+                send: (bytes: Buffer): boolean => this.core !== null && sendMore(this.core, bytes),
+                socket: (): unknown => this.core !== null ? this.core.stream : null,
+                goodbye: (): void => {
+                    if (this.core !== null) {
+                        void this.core.close();
+                    }
+                },
+                isEnding: (): boolean => this._ending,
+            });
+            connection.on('error', (err: Error) => { this.handleError(err); });
+            this.outside = connection;
+        }
+        return this.outside;
     }
 
     get password(): ResolvedConfig['password'] {
@@ -206,8 +230,8 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         if (this.connectionTimeoutMillis > 0) {
             this.connectTimer = setTimeout(() => {
                 const err = new Error('timeout expired');
-                if (this.connection !== null) {
-                    destroyConnection(this.connection, err);
+                if (this.core !== null) {
+                    destroyConnection(this.core, err);
                 } else {
                     this.failConnecting(err);
                 }
@@ -240,7 +264,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
             makeError: databaseError,
             makeNotice: noticeMessage,
         });
-        this.connection = conn;
+        this.core = conn;
         conn.on('error', (err: Error) => { this.handleError(err); });
         conn.on('close', () => { this.handleClose(); });
         conn.on('notice', (n: PgNotice) => { this.emit('notice', n as unknown as NoticeMessage); });
@@ -266,7 +290,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         this.clearConnectTimer();
         this.connecting = false;
         this.connected = true;
-        const conn = this.connection as Connection;
+        const conn = this.core as Connection;
         this.processID = conn.backendPid;
         this.secretKey = conn.secretKey;
         this.setTransactionStatus(status);
@@ -287,7 +311,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         const callback = this.connectCallback;
         this.connectCallback = null;
         this.failQueries(err);
-        if (this.connection === null) {
+        if (this.core === null) {
             this._ended = true;
         }
         if (callback !== null) {
@@ -334,6 +358,9 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         this.failQueries(err);
         this._ended = true;
         this._queryable = false;
+        if (this.outside !== null) {
+            this.outside.emit('end');
+        }
         process.nextTick(() => { this.emit('end'); });
         if (!this._ending && !this.connecting) {
             this.emit('error', err);
@@ -365,17 +392,17 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
 
     /** @internal */
     send(bytes: Buffer): boolean {
-        return sendMore(this.connection as Connection, bytes);
+        return sendMore(this.core as Connection, bytes);
     }
 
     /** @internal */
     drained(callback: () => void): void {
-        whenDrained(this.connection as Connection, callback);
+        whenDrained(this.core as Connection, callback);
     }
 
     /** @internal */
     pauseReading(paused: boolean): void {
-        pauseReading(this.connection as Connection, paused);
+        pauseReading(this.core as Connection, paused);
     }
 
     private setTransactionStatus(status: TxnStatus): void {
@@ -412,11 +439,13 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
         }
         this.readyForQuery = false;
         this.activeQuery = query;
-        sendRaw(this.connection as Connection, bytes, query);
+        sendRaw(this.core as Connection, bytes, query);
     }
 
     /** Runs a cursor or a stream of this package, and returns it. */
     query<T extends OperationSource>(source: T): T;
+    /** Runs a query object of another package, and returns it. */
+    query<T extends Submittable>(source: T, callback?: QueryCallback): T;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     query<R extends any[] = any[], I = any[]>(config: QueryArrayConfig<I>, values?: I): Promise<QueryArrayResult<R>>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -456,8 +485,11 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
             return config;
         }
         if (typeof settings.submit === 'function') {
-            throw new Error('@perryts/postgres/pg does not run query objects with submit(). For cursors and streams, '
-                + 'import @perryts/postgres/pg-cursor, pg-query-stream or pg-copy-streams');
+            if (!settings.callback && done !== undefined) {
+                settings.callback = done;
+            }
+            this.enqueue(new Submitted(config as Submittable, this, this.connection, this.typeOverrides));
+            return config;
         }
         if (done === undefined && typeof settings.callback === 'function') {
             done = settings.callback as QueryCallback;
@@ -491,9 +523,14 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
                 if (at >= 0) {
                     this.queryQueue.splice(at, 1);
                 }
-                query.fail(new Error('Query read timeout'));
-                if (at < 0 && this.pipeline && this.connection !== null) {
-                    destroyConnection(this.connection, null); // as in pg with this option
+                const late = new Error('Query read timeout');
+                if (query.timedOut !== undefined) {
+                    query.timedOut(late);
+                } else {
+                    query.fail(late);
+                }
+                if (at < 0 && this.pipeline && this.core !== null) {
+                    destroyConnection(this.core, null); // as in pg with this option
                 }
             }, timeout);
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -527,7 +564,7 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
     }
 
     private finish(callback: () => void): void {
-        const conn = this.connection;
+        const conn = this.core;
         if (this.connecting && this.connectPromise !== null) {
             // Who awaits connect() hears of it; who does not, need not.
             this.connectPromise.catch(nothing);
@@ -561,14 +598,14 @@ export class Client extends EventEmitter<ClientEvents> implements Link {
 
     /** Whether this connection keeps the process running. */
     ref(): void {
-        if (this.connection !== null) {
-            refConnection(this.connection, true);
+        if (this.core !== null) {
+            refConnection(this.core, true);
         }
     }
 
     unref(): void {
-        if (this.connection !== null) {
-            refConnection(this.connection, false);
+        if (this.core !== null) {
+            refConnection(this.core, false);
         }
     }
 

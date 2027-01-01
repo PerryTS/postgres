@@ -56,6 +56,8 @@ export interface Operation extends QuerySink {
     callback: QueryCallback;
     prepare(known: string | undefined): Buffer;
     fail(err: unknown): void;
+    /** Takes the place of `fail` when the time limit passed. */
+    timedOut?(err: Error): void;
 }
 
 /** An object for `client.query()` that brings its own operation: the cursors

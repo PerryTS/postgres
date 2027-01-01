@@ -104,8 +104,12 @@ describe('pg entry against pg', () => {
         for (const c of [{ binary: true }, { stream: {} }, { replication: 'database' }, { enableChannelBinding: true }]) {
             expect(() => new pg.Client(c as Any)).toThrow('does not support');
         }
+    });
+
+    test('a query object with submit() is taken and returned', () => {
         const client = new pg.Client({ host: 'localhost' });
-        expect(() => client.query({ submit: () => {} } as Any)).toThrow('submit()');
+        const query = { submit: () => {} };
+        expect(client.query(query)).toBe(query);
     });
 
     test('connection settings are read the same', () => {

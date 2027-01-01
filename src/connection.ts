@@ -530,7 +530,9 @@ export function sendRaw(conn: Connection, bytes: Buffer, sink: QuerySink): void 
     }
     st.status = 'querying';
     st.sink = sink;
-    st.sock.write(bytes);
+    if (bytes.length > 0) {
+        st.sock.write(bytes);
+    }
 }
 
 /** More messages for the query that runs. False when the socket is full; see

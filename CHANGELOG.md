@@ -13,6 +13,8 @@
 - In the `pg` entry: `new Query()` with its `row`, `end` and `error` events,
   `sslnegotiation=direct`, the pool options `log` and `verify`, the option
   `Promise`, and the rest of `defaults`, `parseInt8` included.
+- Query objects with a `submit()` method, such as the original `pg-cursor` and
+  `pg-query-stream`, run on a client of the `pg` entry.
 - `ConnectOptions.options` (also `options=` in a URL and `PGOPTIONS`),
   `startupParams` and `keepAlive`; `Connection.isOpen()` and the `close` event.
 - A host that starts with `/` is the directory of a Unix-domain socket.

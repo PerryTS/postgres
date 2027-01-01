@@ -407,14 +407,15 @@ bytes, divided by that of `pg` with `JSON.stringify` (CI, Linux):
 ### What differs from `pg`
 
 - Refused with an error, not ignored: `binary`, `stream`, `replication`,
-  `enableChannelBinding`, a `client_encoding` other than UTF-8, and other
-  packages' query objects with `submit()`.
+  `enableChannelBinding`, and a `client_encoding` other than UTF-8.
 - Not read: `~/.pgpass` and `defaults.parseInputDatesAsUTC`. There is no
   `pg.native`.
 - `pipeline: true` is accepted, but queries still go out one at a time.
 - Parsers are set on `types` of this package; those set on the `pg-types`
   package have no effect here.
-- `client.connection` is not the object of `pg`; only its `stream` is there.
+- `client.connection` has the part of `pg`'s that query objects with `submit()`
+  use. The original `pg-cursor`, `pg-query-stream` and `pg-copy-streams`, which
+  Knex and TypeORM load by themselves, run on a client of this package.
 - `?ssl=false` in a URL means no TLS. `pg` takes the word for a true value.
 - `COPY ... FROM STDIN` sent with parameters fails; `pg` never answers.
 

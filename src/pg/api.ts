@@ -26,6 +26,7 @@ export { Pool } from './pool';
 export type { PoolClient, PoolEvents, PoolOptions } from './pool';
 export type { QueryArrayConfig, QueryConfig, QueryJsonConfig } from './query';
 export { Result } from './result';
+export type { Submittable } from './submit';
 export type { FieldDef } from './result';
 export { TypeOverrides } from './types';
 export type { CustomTypesConfig, TypeFormat, TypeParser } from './types';

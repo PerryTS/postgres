@@ -1,6 +1,7 @@
 // Runs the test suites of node-postgres itself (pg, pg-pool, pg-cursor, pg-query-stream and pg-copy-streams), each
 // file once with the real packages and once with this driver in their place. Needs git, npm and a database.
-//   node tests-pg/official.mjs [part of a file name]
+//   node tests-pg/official.mjs [--originals] [part of a file name]
+// With --originals only pg and pg-pool are replaced; the original cursor and streams run on this client.
 // Exit code 1 when a file that passes with pg does not pass here and is not in KNOWN below.
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -11,20 +12,19 @@ import { fileURLToPath } from 'node:url';
 // What does not pass here, and how many tests of the file do. A file with a plain script stops at its first failure.
 const INTERNAL = 'reaches into the private parts of pg';
 const KNOWN = {
-    'pg/test/integration/client/error-handling-tests.js': [13, INTERNAL + ' (client.connection.emit)'],
+    'pg/test/integration/client/error-handling-tests.js': [14, INTERNAL + ' (client.connection.emit)'],
     'pg/test/integration/client/huge-numeric-tests.js': [0, 'sets parsers on the pg-types package; here they are set on `types`'],
-    'pg/test/integration/client/pipeline-portal-tests.js': [0, 'query objects of other packages, with submit()'],
+    'pg/test/integration/client/pipeline-portal-tests.js': [0, 'pg refuses cursors with `pipeline: true`; here they run'],
     'pg/test/integration/client/query-error-handling-prepared-statement-tests.js': [1, 'counts the server processes the test before it left behind'],
-    'pg/test/integration/connection-pool/error-tests.js': [4, INTERNAL + ' (client.connection.emit)'],
-    'pg/test/integration/gh-issues/3772-tests.js': [0, INTERNAL + ' (client.connection._ending)'],
     'pg-pool/test/index.js': [18, 'the option `binary`, which is refused here'],
-    'pg-pool/test/releasing-clients.js': [1, INTERNAL + ' (client.connection.end)'],
     'pg-cursor/test/close.js': [5, INTERNAL + ' (client.connection.sync)'],
     'pg-cursor/test/late-messages.js': [0, INTERNAL + ' (cursor.submit with a made-up connection)'],
     'pg-copy-streams/test/copy-from.js': [25, INTERNAL + ' (client.connection.once)'],
     'pg-copy-streams/test/copy-to.js': [25, INTERNAL + ' (stream.submit); and a COPY message arrives whole, not in pieces'],
 };
 
+const args = process.argv.slice(2);
+const originals = args[0] === '--originals' && args.shift() !== '';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 const require = createRequire(import.meta.url);
@@ -77,6 +77,10 @@ if (process.env.OURS) {
         ['pg-query-stream/src/index.ts', require(dist + 'query-stream.js').default],
         ['pg-copy-streams/index.js', { from: copy.from, to: copy.to }],
     ].map(([file, value]) => [real(packages + file), value]));
+    if (process.env.OURS === 'pg') {
+        // The original companion packages on this client.
+        for (const file of [...ours.keys()]) if (!file.startsWith(real(packages + 'pg') + '/') && !file.startsWith(real(packages + 'pg-pool') + '/')) ours.delete(file);
+    }
     const load = Module._load;
     Module._load = function (request, parent, isMain) {
         if (!isMain) {
@@ -113,7 +117,7 @@ const env = {
 function run(job, ours) {
     return new Promise((resolve) => {
         let text = '';
-        const child = spawn('node', job.args, { cwd: job.cwd, env: ours ? { ...env, OURS: '1' } : env });
+        const child = spawn('node', job.args, { cwd: job.cwd, env: ours ? { ...env, OURS: originals ? 'pg' : 'all' } : env });
         const timer = setTimeout(() => { text += '\nstopped after 45 s'; child.kill('SIGKILL'); }, 45000);
         child.stdout.on('data', (d) => { text += d; });
         child.stderr.on('data', (d) => { text += d; });
@@ -135,7 +139,7 @@ function run(job, ours) {
 const good = (name, r) => KNOWN[name] !== undefined ? r.ours.passed >= KNOWN[name][0]
     : r.pg.ok ? r.ours.ok && r.ours.passed === r.pg.passed : r.ours.passed >= r.pg.passed;
 
-const todo = jobs.filter((j) => j.file.includes(process.argv[2] ?? ''));
+const todo = jobs.filter((j) => j.file.includes(args[0] ?? '') && !(originals && /^(pg|pg-pool)\//.test(relative(P, j.file))));
 const results = new Map();
 let next = 0;
 await Promise.all(Array.from({ length: 6 }, async () => {
