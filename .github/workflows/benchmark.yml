@@ -61,3 +61,23 @@ jobs:
         run: |
           node tests-pg/bench.mjs --rounds 3 --runtime bun | tee speed.txt
           { echo '### Bun'; echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  runtimes:
+    name: Node.js, Bun and Perry
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: npm install -g @perryts/perry
+      - name: PostgreSQL
+        run: PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
+      - name: Taking turns
+        shell: bash
+        run: node tests-pg/runtimes.mjs --rounds 3 | tee -a "$GITHUB_STEP_SUMMARY"
