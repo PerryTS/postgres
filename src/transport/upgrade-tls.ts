@@ -39,6 +39,8 @@ export interface TlsUpgradeOpts {
      *           local dev against self-signed certs, **never** for prod).
      */
     verify: boolean;
+    /** Passed on to `tls.connect`. */
+    tls?: Record<string, unknown>;
 }
 
 /**
@@ -67,6 +69,10 @@ export async function upgradeToTls(sock: Socket, opts: TlsUpgradeOpts): Promise<
         // directly. The outer caller MUST also `await` the Promise this
         // async function returns; chaining `.then(...)` on it does not
         // fire on Perry.
+        if (opts.tls !== undefined && Object.keys(opts.tls).length > 0) {
+            throw new Error('TLS options (' + Object.keys(opts.tls).join(', ')
+                + ') are not supported in a program compiled by Perry');
+        }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const sockAny = sock as any;
         await sockAny.upgradeToTLS(opts.servername, opts.verify ? 1 : 0);
@@ -93,10 +99,11 @@ async function upgradeNode(sock: Socket, opts: TlsUpgradeOpts): Promise<Socket> 
     // via the cert's subjectAltName IP: entries.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const connectOpts: any = {
+        ...(opts.tls !== undefined ? opts.tls : {}),
         socket: plainAny,
         rejectUnauthorized: opts.verify,
     };
-    if (!isIpLiteral(opts.servername)) {
+    if (connectOpts.servername === undefined && !isIpLiteral(opts.servername)) {
         connectOpts.servername = opts.servername;
     }
     const tlsSock = tls.connect(connectOpts);

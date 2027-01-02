@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`@perryts/postgres/pg`** — the API and answers of node-postgres, so that a
+  program using `pg` only changes its import. See the README for what differs.
+- **`@perryts/postgres/pg-cursor`**, **`pg-query-stream`** and
+  **`pg-copy-streams`** — the packages of those names, for the `pg` entry.
+- `rowMode: 'json'` in the `pg` entry: the rows as JSON bytes, without building
+  rows first. `pg` does not have it.
+- In the `pg` entry: `new Query()` with its `row`, `end` and `error` events,
+  `sslnegotiation=direct`, the pool options `log` and `verify`, the option
+  `Promise`, and the rest of `defaults`, `parseInt8` included.
+- A query followed by `end()` in the callback of `connect()` is refused, as in
+  `pg`; it was sent before. `drain` no longer comes between two refused queries.
+- Query objects with a `submit()` method, such as the original `pg-cursor` and
+  `pg-query-stream`, run on a client of the `pg` entry.
+- `ConnectOptions.options` (also `options=` in a URL and `PGOPTIONS`),
+  `startupParams` and `keepAlive`; `Connection.isOpen()` and the `close` event.
+- A host that starts with `/` is the directory of a Unix-domain socket.
+
+### Fixed
+
+- The pool drops connections the server closed and opens new ones.
+- `Date`, array, object and `Buffer` parameters.
+- `interval` values: every field was 0.
+- Queries sent while another one runs wait for their turn.
+- `options=` in a URL was ignored; `parseTypes` was lost in `createPool`.
+- `COPY ... FROM STDIN` fails instead of waiting forever.
+
 ## 0.2.0 — Library ergonomics
 
 Public API additions for general-purpose use. Driver internals unchanged.

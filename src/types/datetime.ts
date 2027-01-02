@@ -396,19 +396,160 @@ export interface PgInterval {
 }
 
 export function decodeIntervalText(buf: Buffer): PgInterval {
-    // Without the pg_catalog parser, the most faithful thing we can do is
-    // pass the text through and let the consumer interpret it. We also
-    // make a best-effort parse of the canonical `x years y mons z days
-    // HH:MM:SS.ffff` form for the common cases.
     const raw = buf.toString('utf8');
+    const p = parseInterval(raw);
     return {
-        months: 0,
-        days: 0,
-        microseconds: 0n,
+        months: p.months,
+        days: p.days,
+        microseconds: numberToBigInt(p.seconds) * 1_000_000n + numberToBigInt(p.micros),
         raw: raw,
         toString(): string {
             return raw;
         },
+    };
+}
+
+/** Any of the four IntervalStyle settings. */
+export function parseInterval(raw: string): IntervalParts {
+    return raw.charAt(0) === 'P' ? parseIsoInterval(raw) : parseWordInterval(raw);
+}
+
+/** Whole seconds and the microseconds beyond them, both with the sign of
+ *  the value: a long interval in microseconds is past 2^53. */
+export interface IntervalParts {
+    months: number;
+    days: number;
+    seconds: number;
+    micros: number;
+}
+
+/** `'5.25'` → 5 s and 250000 µs. No sign. */
+function addSeconds(p: IntervalParts, text: string, sign: number): void {
+    const dot = text.indexOf('.');
+    const whole = dot >= 0 ? text.substring(0, dot) : text;
+    let frac = dot >= 0 ? text.substring(dot + 1) : '';
+    frac = (frac + '000000').substring(0, 6);
+    p.seconds += sign * (whole.length > 0 ? parseInt(whole, 10) : 0);
+    p.micros += sign * parseInt(frac, 10);
+}
+
+/** `HH:MM[:SS[.ffffff]]`, no sign. */
+function addClock(p: IntervalParts, text: string, sign: number): void {
+    const bits = text.split(':');
+    p.seconds += sign * (parseInt(bits[0], 10) * 3600 + parseInt(bits[1], 10) * 60);
+    if (bits.length > 2) {
+        addSeconds(p, bits[2], sign);
+    }
+}
+
+/**
+ * IntervalStyle `postgres` (`1 year 2 mons -3 days +04:05:06.7`),
+ * `postgres_verbose` (`@ 1 day 2 hours ago`) and `sql_standard`
+ * (`+1-2 -3 +4:05:06`, `-3 4:05:06`).
+ */
+function parseWordInterval(raw: string): IntervalParts {
+    const p: IntervalParts = { months: 0, days: 0, seconds: 0, micros: 0 };
+    const words = raw.split(' ');
+    // In sql_standard a single leading minus covers every field that
+    // follows without a sign of its own.
+    let standardSign = 1;
+    for (let i = 0; i < words.length; i++) {
+        const word = words[i];
+        if (word === '' || word === '@') {
+            continue;
+        }
+        if (word === 'ago') {
+            p.months = -p.months;
+            p.days = -p.days;
+            p.seconds = -p.seconds;
+            p.micros = -p.micros;
+            continue;
+        }
+        const first = word.charAt(0);
+        const signed = first === '-' || first === '+';
+        const body = signed ? word.substring(1) : word;
+        const unit = i + 1 < words.length ? words[i + 1] : '';
+        const unitStart = unit.length > 0 ? unit.charCodeAt(0) : 0;
+        const hasUnit = unitStart >= 97 && unitStart <= 122 && unit !== 'ago';
+        const sign = signed ? (first === '-' ? -1 : 1) : (hasUnit ? 1 : standardSign);
+        if (!hasUnit && signed) {
+            standardSign = sign;
+        }
+        if (body.indexOf(':') >= 0) {
+            addClock(p, body, sign);
+        } else if (hasUnit) {
+            i += 1;
+            if (unit.indexOf('year') === 0) {
+                p.months += sign * parseInt(body, 10) * 12;
+            } else if (unit.indexOf('mon') === 0) {
+                p.months += sign * parseInt(body, 10);
+            } else if (unit.indexOf('day') === 0) {
+                p.days += sign * parseInt(body, 10);
+            } else if (unit.indexOf('hour') === 0) {
+                p.seconds += sign * parseInt(body, 10) * 3600;
+            } else if (unit.indexOf('min') === 0) {
+                p.seconds += sign * parseInt(body, 10) * 60;
+            } else if (unit.indexOf('sec') === 0) {
+                addSeconds(p, body, sign);
+            }
+        } else if (body.indexOf('-') > 0) {
+            const bits = body.split('-');
+            p.months += sign * (parseInt(bits[0], 10) * 12 + parseInt(bits[1], 10));
+        } else {
+            // A bare number: days in sql_standard, and the zero interval.
+            p.days += sign * parseInt(body, 10);
+        }
+    }
+    return normalizeZero(p);
+}
+
+/** IntervalStyle `iso_8601`: `P1Y2M-3DT-4H5M6.7S`. */
+function parseIsoInterval(raw: string): IntervalParts {
+    const p: IntervalParts = { months: 0, days: 0, seconds: 0, micros: 0 };
+    let inTime = false;
+    let start = 1;
+    for (let i = 1; i < raw.length; i++) {
+        const c = raw.charAt(i);
+        if (c === 'T') {
+            inTime = true;
+            start = i + 1;
+            continue;
+        }
+        if ((c >= '0' && c <= '9') || c === '-' || c === '+' || c === '.') {
+            continue;
+        }
+        let body = raw.substring(start, i);
+        start = i + 1;
+        const sign = body.charAt(0) === '-' ? -1 : 1;
+        if (body.charAt(0) === '-' || body.charAt(0) === '+') {
+            body = body.substring(1);
+        }
+        if (c === 'Y') {
+            p.months += sign * parseInt(body, 10) * 12;
+        } else if (c === 'M' && !inTime) {
+            p.months += sign * parseInt(body, 10);
+        } else if (c === 'W') {
+            p.days += sign * parseInt(body, 10) * 7;
+        } else if (c === 'D') {
+            p.days += sign * parseInt(body, 10);
+        } else if (c === 'H') {
+            p.seconds += sign * parseInt(body, 10) * 3600;
+        } else if (c === 'M') {
+            p.seconds += sign * parseInt(body, 10) * 60;
+        } else if (c === 'S') {
+            addSeconds(p, body, sign);
+        }
+    }
+    return normalizeZero(p);
+}
+
+/** -0 → 0, so that `days === 0` reads as expected everywhere. */
+function normalizeZero(p: IntervalParts): IntervalParts {
+    return {
+        months: p.months === 0 ? 0 : p.months,
+        days: p.days === 0 ? 0 : p.days,
+        seconds: p.seconds === 0 ? 0 : p.seconds,
+        micros: p.micros === 0 ? 0 : p.micros,
     };
 }
 

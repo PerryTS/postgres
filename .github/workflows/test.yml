@@ -1,0 +1,144 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit, mock server, build, TLS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: npm run typecheck
+      - run: bun test
+      - if: ${{ !cancelled() }}
+        run: npm run test:tls:node
+      - if: ${{ !cancelled() }}
+        run: npm run test:built:node
+
+  # A real server, and the same calls through the real pg on the same database.
+  postgres:
+    name: PostgreSQL ${{ matrix.postgres }}, ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["13", "14", "15", "16", "17", "18"]
+        runtime: ["node 22", "node 24", "bun"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          # Not a secret: a database that lives as long as this job.
+          POSTGRES_PASSWORD: ${{ github.run_id }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres:${{ github.run_id }}@127.0.0.1:5432/postgres
+      RUNTIME: ${{ matrix.runtime == 'bun' && 'bun' || 'node' }}
+      RUN: ${{ matrix.runtime == 'bun' && 'bun' || 'node --import tsx' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.runtime == 'node 22' && '22' || '24' }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: The driver's own API
+        run: $RUN tests-pg/core.ts
+      - name: Cursors and streams
+        if: ${{ !cancelled() }}
+        run: $RUN tests-pg/streams.ts
+      - name: Rows as JSON
+        if: ${{ !cancelled() }}
+        run: $RUN tests-pg/json.ts
+      - name: The driver's own API, server restarted
+        if: ${{ !cancelled() }}
+        env:
+          PG_RESTART_CMD: docker restart ${{ job.services.postgres.id }}
+        run: $RUN tests-pg/core.ts restart
+      - name: Every answer against pg
+        if: ${{ !cancelled() }}
+        run: node tests-pg/compare.mjs --runtime $RUNTIME
+      - name: Every answer against pg, server restarted
+        if: ${{ !cancelled() }}
+        env:
+          PG_RESTART_CMD: docker restart ${{ job.services.postgres.id }}
+        run: node tests-pg/compare.mjs --runtime $RUNTIME restart
+
+  # node-postgres' own tests, with this driver in the place of pg.
+  official:
+    name: The tests of pg itself
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: PostgreSQL
+        run: PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
+      - run: node tests-pg/official.mjs
+      - name: The original cursor and streams on this client
+        if: ${{ !cancelled() }}
+        run: node tests-pg/official.mjs --originals && node tests-pg/others.mjs
+
+  perry:
+    name: Perry, PostgreSQL of the runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: npm install -g @perryts/perry && perry --version
+      - name: Compile
+        run: |
+          mkdir -p tests-pg/out
+          for f in run-ours streams json; do perry compile tests-pg/$f.ts -o tests-pg/out/$f; done
+      - name: PostgreSQL
+        run: |
+          echo "PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
+          PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
+      - name: Every answer against pg
+        run: node tests-pg/compare.mjs --ours ./tests-pg/out/run-ours
+      - name: Cursors and streams
+        if: ${{ !cancelled() }}
+        run: ./tests-pg/out/streams
+      - name: Rows as JSON
+        if: ${{ !cancelled() }}
+        run: ./tests-pg/out/json

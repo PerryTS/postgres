@@ -5,7 +5,7 @@
 //   1. Explicit fields in the input options.
 //   2. Fields parsed from `url` / `connectionString`.
 //   3. Environment variables (PGHOST, PGPORT, PGUSER, PGPASSWORD,
-//      PGDATABASE, PGAPPNAME, PGCONNECT_TIMEOUT, PGSSLMODE).
+//      PGDATABASE, PGAPPNAME, PGCONNECT_TIMEOUT, PGSSLMODE, PGOPTIONS).
 //   4. Driver defaults (host=localhost, port=5432, user=OS-user or "postgres").
 
 import type { ConnectOptions } from './connection';
@@ -82,6 +82,10 @@ export function resolveConnectOptions(input: ResolveOptionsInput = {}): ConnectO
         password: password,
         applicationName: applicationName,
         connectTimeoutMs: connectTimeoutMs,
+        options: pick(input.options, fromUrl !== undefined ? fromUrl.options : undefined, env.PGOPTIONS),
+        startupParams: input.startupParams,
+        parseTypes: input.parseTypes,
+        keepAlive: input.keepAlive,
         ssl: ssl,
     };
 }
@@ -129,6 +133,7 @@ interface EnvVars {
     PGAPPNAME?: string;
     PGCONNECT_TIMEOUT?: string;
     PGSSLMODE?: string;
+    PGOPTIONS?: string;
 }
 
 function readEnv(): EnvVars {
@@ -155,5 +160,6 @@ function readEnv(): EnvVars {
     keep('PGAPPNAME');
     keep('PGCONNECT_TIMEOUT');
     keep('PGSSLMODE');
+    keep('PGOPTIONS');
     return out;
 }

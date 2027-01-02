@@ -55,7 +55,7 @@ That's a non-starter for two use cases we care about:
 
 ## Features
 
-- **Wire protocol v3** — Postgres 13 through 17 in CI; the protocol
+- **Wire protocol v3** — Postgres 13 through 18 in CI; the protocol
   itself has been stable since 7.4.
 - **Authentication** — SCRAM-SHA-256, MD5, cleartext, trust.
 - **TLS** — `sslmode=disable | require | verify-ca | verify-full`, mid-stream
@@ -316,6 +316,109 @@ registerType<{ x: number; y: number }>(POINT_OID, {
 });
 ```
 
+## Using it in place of `pg`
+
+`@perryts/postgres/pg` has the API and the answers of
+[node-postgres](https://node-postgres.com) (`pg` 8.x). Change the import; the
+[guide to replacing `pg`](docs/replacing-pg.md) has the steps and what to check
+first:
+
+```ts
+import { Pool } from '@perryts/postgres/pg';      // was: from 'pg'
+import pg from '@perryts/postgres/pg';            // pg.Pool, pg.Client, pg.types
+```
+
+The main entry is unchanged: `Decimal`, `bigint` and the date classes stay as
+described above. The `pg` entry follows `pg` instead:
+
+| | `@perryts/postgres` | `@perryts/postgres/pg` |
+|---|---|---|
+| `int8`, `count(*)` | `bigint` | string |
+| `numeric` | `Decimal` | string |
+| `date`, `timestamp`, `timestamptz` | own classes | `Date` (`date` is local midnight) |
+| `interval` | own class | object with `days`, `hours`, ... |
+| result | `rows`, `rowsArray`, `fields`, ... | `rows`, `rowCount`, `command`, `fields` |
+| errors | `PgError` | `DatabaseError` (`code`, `detail`, `constraint`, ...) |
+
+`Pool` (`connect`, `release`, events, `max`, `idleTimeoutMillis`,
+`connectionTimeoutMillis`, `maxUses`, ...), `Client` (events, callbacks, named
+statements, `rowMode: 'array'`), `types.setTypeParser`, `statement_timeout`,
+`query_timeout` and `options=` in the URL work as in `pg`. `tests-pg/` sends
+the same calls through both packages and compares the answers, and
+`tests-pg/official.mjs` runs the test suites of `pg` itself on this driver.
+
+### Large results and COPY
+
+`pg-cursor`, `pg-query-stream` and `pg-copy-streams` have their counterparts
+here, so that a large export or import never has to fit in memory:
+
+```ts
+import Cursor from '@perryts/postgres/pg-cursor';
+import QueryStream from '@perryts/postgres/pg-query-stream';
+import { from as copyFrom, to as copyTo } from '@perryts/postgres/pg-copy-streams';
+
+const client = await pool.connect();
+try {
+    const cursor = client.query(new Cursor('SELECT * FROM orders WHERE year = $1', [2026]));
+    for (let rows = await cursor.read(1000); rows.length > 0; rows = await cursor.read(1000)) {
+        // 1000 rows at a time
+    }
+    await cursor.close();
+
+    for await (const row of client.query(new QueryStream('SELECT * FROM orders'))) { /* ... */ }
+
+    await pipeline(createReadStream('orders.csv'), client.query(copyFrom('COPY orders FROM STDIN CSV')));
+    await pipeline(client.query(copyTo('COPY orders TO STDOUT CSV')), createWriteStream('out.csv'));
+} finally {
+    client.release();
+}
+```
+
+With `require()`, the classes are `require('@perryts/postgres/pg-cursor').default`
+and `require('@perryts/postgres/pg-query-stream').default`. There is no
+`copyStreams.both` (replication) and no `cursor.end()` (deprecated in
+`pg-cursor`). A COPY that is left early still receives the rest of its data
+before the connection is free; `client.release(true)` drops it instead. When
+the connection is lost during a stream, the stream fails; the originals wait
+forever.
+
+### Rows as JSON
+
+For an endpoint that only passes rows on, `rowMode: 'json'` gives the JSON
+without building the rows first. **This is an addition; `pg` has no such
+option**, and going back to `pg` means changing these calls:
+
+```ts
+const { json } = await pool.query({ text: 'SELECT * FROM orders', rowMode: 'json' });
+response.setHeader('content-type', 'application/json');
+response.end(json); // a Buffer
+```
+
+The bytes are those of `JSON.stringify(result.rows)`, type parsers included;
+`rows` stays empty. CPU time of the client for 10,000 rows of 8 columns as
+bytes, divided by that of `pg` with `JSON.stringify` (CI, Linux):
+
+| | `JSON.stringify(rows)` | `rowMode: 'json'` |
+|---|---|---|
+| Node.js 24 | 0.69 - 0.71 | 0.16 - 0.18 |
+| Bun | 0.58 - 0.60 | 0.25 - 0.26 |
+| Perry 0.5.1665 | 0.42 (as text, not bytes) | 0.18 - 0.19 |
+
+### What differs from `pg`
+
+- Refused with an error, not ignored: `binary`, `stream`, `replication`,
+  `enableChannelBinding`, and a `client_encoding` other than UTF-8.
+- Not read: `~/.pgpass` and `defaults.parseInputDatesAsUTC`. There is no
+  `pg.native`.
+- `pipeline: true` is accepted, but queries still go out one at a time.
+- Parsers are set on `types` of this package; those set on the `pg-types`
+  package have no effect here.
+- `client.connection` has the part of `pg`'s that query objects with `submit()`
+  use. The original `pg-cursor`, `pg-query-stream` and `pg-copy-streams`, which
+  Knex and TypeORM load by themselves, run on a client of this package.
+- `?ssl=false` in a URL means no TLS. `pg` takes the word for a true value.
+- `COPY ... FROM STDIN` sent with parameters fails; `pg` never answers.
+
 ## Architecture
 
 ```
@@ -365,6 +468,25 @@ long-running process. Perry wins everywhere else — cold start, memory
 footprint, deploy size, and the set of platforms you can ship to.
 This driver's job is to make that trade available; the numbers below
 are what it looks like.
+
+### The `pg` entry against `pg`
+
+CPU time per call, this package divided by `pg` 8.23.1; below 1 is cheaper.
+Apple M4, PostgreSQL 17.12, best of 3 rounds taking turns, on a machine that
+was also doing other work (`node tests-pg/bench.mjs`).
+
+| | Node.js 26 | compiled by Perry |
+|---|---|---|
+| `select 1` | 1.18 | 0.88 |
+| 1 row by id | 1.10 | 0.85 |
+| 100 / 1,000 / 10,000 rows of 8 columns | 0.52 / 0.41 / 0.42 | 0.44 / 0.38 / 0.40 |
+| the same, every value written as JSON | 0.78 / 0.71 / 0.68 | 0.55 / 0.65 / 0.70 |
+| 20,000 rows by cursor, 1,000 at a time | 0.89 | 0.63 |
+| 20,000 rows by `COPY TO` / `COPY FROM` | 1.07 / 0.60 | 0.25 / 0.81 |
+| 50 queries at once, pool of 10 | 1.06 | 0.82 |
+
+The JSON rows are closer to what an application sees, because it uses the
+values. For very large results, read in batches with a cursor or a stream.
 
 ### Hot-path throughput (what most benchmarks measure)
 
@@ -559,15 +681,22 @@ work for me" smoke.
 ```bash
 bun test                   # everything
 bun test tests/unit        # pure unit tests (no DB)
-bun test tests/integration # docker-compose matrix
+bun test tests/integration # against a mock server
 npm run test:tls:node      # TLS suite on Node (Bun has a known tls.connect bug)
+
+# With a real server: set TEST_DATABASE_URL, or start one in .tmp-pg/
+node tests-pg/db.mjs start
+node --import tsx tests-pg/core.ts   # the main entry
+node tests-pg/compare.mjs            # every answer of the pg entry against pg
+node tests-pg/bench.mjs              # speed against pg
+node tests-pg/db.mjs stop
 ```
 
 ## Status
 
 **v0.2.0** — pre-1.0. The public surface is stable but not frozen. The
-driver passes the in-process mock-server matrix end-to-end. A
-real-Postgres Docker matrix (13 / 14 / 15 / 16 / 17) is the next milestone.
+driver is tested against a mock server and, in CI, against PostgreSQL 13 to
+18 on Node.js 22, Node.js 24 and Bun.
 
 ## License
 

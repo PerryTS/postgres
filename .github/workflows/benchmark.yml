@@ -1,0 +1,63 @@
+name: Benchmark
+
+# Speed against the newest pg on npm, on the same machine, taking turns.
+# Shared runners vary a lot: read the ratios, not the milliseconds.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: This package and the latest pg
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # Not a secret: a database that lives as long as this job.
+          POSTGRES_PASSWORD: ${{ github.run_id }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres:${{ github.run_id }}@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: The latest pg
+        run: bun add --dev pg@latest
+      - name: The machine
+        run: |
+          { echo '### Machine'; echo '```'; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz|L2|L3|Hypervisor'; free -h; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Answers against the latest pg
+        run: node tests-pg/compare.mjs
+      - name: Node.js
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          node tests-pg/bench.mjs --rounds 3 | tee speed.txt
+          { echo '### Node.js'; echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Bun
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          node tests-pg/bench.mjs --rounds 3 --runtime bun | tee speed.txt
+          { echo '### Bun'; echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

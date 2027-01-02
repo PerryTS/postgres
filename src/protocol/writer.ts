@@ -7,6 +7,7 @@ import { cstringByteLen, encodeCString } from '../util/cstring';
 import {
     FRONTEND_BIND,
     FRONTEND_CLOSE,
+    FRONTEND_COPY_FAIL,
     FRONTEND_DESCRIBE,
     FRONTEND_EXECUTE,
     FRONTEND_FLUSH,
@@ -90,9 +91,12 @@ export function writeCancelRequest(backendPid: number, secretKey: number): Buffe
  * ReadyForQuery for each semicolon-separated statement.
  */
 export function writeQuery(sql: string): Buffer {
-    const payload = Buffer.alloc(cstringByteLen(sql));
-    encodeCString(sql, payload, 0);
-    return writeFrame(FRONTEND_QUERY, payload);
+    const length = cstringByteLen(sql);
+    const out = Buffer.allocUnsafe(5 + length);
+    out.writeUInt8(FRONTEND_QUERY, 0);
+    out.writeInt32BE(4 + length, 1);
+    encodeCString(sql, out, 5);
+    return out;
 }
 
 // ─── Extended query protocol ─────────────────────────────────────────────────
@@ -238,6 +242,14 @@ export function writeSync(): Buffer {
  *  ending the current transaction scope (no ReadyForQuery). */
 export function writeFlush(): Buffer {
     return writeFrame(FRONTEND_FLUSH, Buffer.alloc(0));
+}
+
+/** CopyFail — 'f' with the reason. The server ends a COPY ... FROM STDIN
+ *  with an error that quotes it. */
+export function writeCopyFail(reason: string): Buffer {
+    const payload = Buffer.alloc(cstringByteLen(reason));
+    encodeCString(reason, payload, 0);
+    return writeFrame(FRONTEND_COPY_FAIL, payload);
 }
 
 /** Terminate — 'X' with no payload. Clean shutdown from the client side. */
