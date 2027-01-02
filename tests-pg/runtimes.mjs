@@ -72,6 +72,9 @@ for (const [k, title] of [[0, 'Wall time per call, ms (median)'], [1, 'CPU time 
     }));
 }
 
+const memory = best.get('memory at the end, MB');
+table('Memory of the process after all queries of the `pg` entry, MB (least of the rounds)', ['', ...names], [['resident memory', ...names.map((who) => memory.get(who)[0].toFixed(0))]]);
+
 // A short program: start, connect, one query, end.
 const START = { 'Node.js': js('node', 'bench-start'), Bun: js('bun', 'bench-start'), Perry: [join(out, 'bench-start'), []] };
 const lives = new Map(Object.keys(START).map((who) => [who, []]));
