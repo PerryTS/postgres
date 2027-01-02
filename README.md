@@ -465,8 +465,8 @@ source compile to a single-binary native executable on Perry.
 
 **Short version:** on Node.js and Bun, the `pg` entry needs about half the CPU
 time of `pg` or less for results of 100 rows and more, and about the same for a
-single row. Compiled by Perry, a program starts faster, needs less memory than
-on Node.js and is one file, but each query costs more CPU time, above all with
+single row. Compiled by Perry, a short program starts faster, needs less memory
+than on Node.js and is one file, but each query costs more CPU time, above all with
 large results.
 
 ### Which one to choose
@@ -475,11 +475,11 @@ large results.
 |---|---|---|
 | A server that runs for a long time and sends many queries | Node.js or Bun, with the `pg` entry | The least CPU time per query |
 | A command-line tool, a short job, a machine with little memory | Compiled by Perry | Starts and ends in less than half the time of Node.js, with less memory, and there is no runtime to install |
-| Large results, or an export | Node.js or Bun | Perry needs 5 to 7 times the CPU time of Node.js for 1,000 rows and more |
+| Large results, or an export | Node.js or Bun | Perry needs 4 to 7 times the CPU time of Node.js to read 1,000 rows and more, and twice as much if every value is also written as JSON |
 | iOS, Android and other places without Node.js | Compiled by Perry | Node.js and Bun do not run there |
 
-On a machine with little memory, Bun is worth a look too: after many queries it
-used less than Perry.
+For a process that stays, memory is no reason for Perry: after many queries it
+used about as much as Node.js or somewhat less, and Bun used the least.
 
 ### Node.js, Bun and Perry
 
@@ -487,6 +487,8 @@ From one [CI run](https://github.com/raliclo/perryts-postgres/actions/runs/53268
 on 2 January 2027: all on one machine, taking turns, best of 3 rounds. Node.js
 24.24, Bun 1.5.0, Perry 0.5.1665, `pg` 8.23.1, PostgreSQL 18.7, 4 cores of an
 Intel Xeon Platinum 8573C. Shared runners vary, so read the ratios.
+A [second run](https://github.com/raliclo/perryts-postgres/actions/runs/53269179012)
+agrees, except that Node.js needed 135 MB after many queries, not 170.
 
 CPU time per call in ms, with the `pg` entry:
 
