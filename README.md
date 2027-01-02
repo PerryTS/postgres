@@ -475,7 +475,7 @@ large results.
 |---|---|---|
 | A server that runs for a long time and sends many queries | Node.js or Bun, with the `pg` entry | The least CPU time per query |
 | A command-line tool, a short job, a machine with little memory | Compiled by Perry | Starts and ends in less than half the time of Node.js, with less memory, and there is no runtime to install |
-| Large results, or an export | Node.js or Bun | Perry needs 4 to 7 times the CPU time of Node.js to read 1,000 rows and more, and twice as much if every value is also written as JSON |
+| Large results, or an export | Node.js or Bun | For 1,000 rows and more, Perry needs 4 to 7 times the CPU time of Node.js; 2 to 2.5 times when every value is also written as JSON |
 | iOS, Android and other places without Node.js | Compiled by Perry | Node.js and Bun do not run there |
 
 For a process that stays, memory is no reason for Perry: after many queries it
