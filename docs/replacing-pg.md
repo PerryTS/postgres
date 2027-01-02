@@ -2,7 +2,7 @@
 
 For programs that use [node-postgres](https://node-postgres.com) (`pg` 8.x).
 Only the imports change; queries, results and error handling stay as they are.
-The entries described here need a release newer than 0.2.3.
+The entries described here are in version 0.3.0 and later.
 
 ## 1. Install
 
@@ -28,6 +28,14 @@ Find them all:
 
 ```bash
 grep -rnE "(from|require\(|import\()\s*['\"]pg(-cursor|-query-stream|-copy-streams)?['\"]" --include='*.ts' --include='*.tsx' --include='*.js' --include='*.mjs' --exclude-dir=node_modules .
+```
+
+Build scripts, Dockerfiles and bundler settings can name `pg` too, for example
+a check for `node_modules/pg` or `--external pg-native`. The search above does
+not find those; this one does, with some lines that are not about the package:
+
+```bash
+git grep -nwE 'pg|pg-native|pg-cursor|pg-query-stream|pg-copy-streams' -- ':!*lock*'
 ```
 
 ```ts

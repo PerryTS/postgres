@@ -1,4 +1,5 @@
 // The work of one benchmark run; prints name, median ms, CPU ms per call.
+import { WORKLOADS } from '../bench/workloads';
 import { databaseUrl } from './env';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -77,4 +78,15 @@ export async function bench(D: Any): Promise<void> {
     console.log('memory at the end, MB\t' + rss + '\t' + rss);
     await p.query('drop table ' + table);
     await p.end();
+}
+
+/** The queries of bench/workloads.ts, each often enough to warm up. */
+export async function wide(query: (sql: string, params: Any[] | undefined) => Promise<Any>): Promise<void> {
+    const counts = [2000, 2000, 100, 20];
+    for (let i = 0; i < WORKLOADS.length; i++) {
+        const w = WORKLOADS[i];
+        await measure('main entry: ' + w.name, counts[i], async () => {
+            if ((await query(w.sql, w.params)).rows.length !== w.expectedRows) throw new Error('wrong rows');
+        });
+    }
 }
