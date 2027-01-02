@@ -116,6 +116,5 @@ driver-cost comparison (least noise) and **`p50`** for realistic
 steady-state. Mean is there for sanity; p95 catches GC-pause
 sensitivity.
 
-Full analysis with notes on `pg-native` being slower than pure-JS
-`pg`, the Perry-native fix chain, and the Rust decode-cost story is
-in the main [README](../README.md#performance) under "Performance".
+The results, with the comparison of Node.js, Bun and Perry from CI, are in the
+main [README](../README.md#performance) under "Performance".

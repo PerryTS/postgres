@@ -463,17 +463,74 @@ source compile to a single-binary native executable on Perry.
 
 ## Performance
 
-**Short version:** V8 and JSC beat Perry at per-query wall time on a
-long-running process. Perry wins everywhere else — cold start, memory
-footprint, deploy size, and the set of platforms you can ship to.
-This driver's job is to make that trade available; the numbers below
-are what it looks like.
+**Short version:** on Node.js and Bun, the `pg` entry needs about half the CPU
+time of `pg` or less for results of 100 rows and more, and about the same for a
+single row. Compiled by Perry, a program starts faster, needs less memory than
+on Node.js and is one file, but each query costs more CPU time, above all with
+large results.
+
+### Which one to choose
+
+| Program | Best choice | Why |
+|---|---|---|
+| A server that runs for a long time and sends many queries | Node.js or Bun, with the `pg` entry | The least CPU time per query |
+| A command-line tool, a short job, a machine with little memory | Compiled by Perry | Starts and ends in less than half the time of Node.js, with less memory, and there is no runtime to install |
+| Large results, or an export | Node.js or Bun | Perry needs 5 to 7 times the CPU time of Node.js for 1,000 rows and more |
+| iOS, Android and other places without Node.js | Compiled by Perry | Node.js and Bun do not run there |
+
+On a machine with little memory, Bun is worth a look too: after many queries it
+used less than Perry.
+
+### Node.js, Bun and Perry
+
+From one [CI run](https://github.com/raliclo/perryts-postgres/actions/runs/53268647053)
+on 2 January 2027: all on one machine, taking turns, best of 3 rounds. Node.js
+24.24, Bun 1.5.0, Perry 0.5.1665, `pg` 8.23.1, PostgreSQL 18.7, 4 cores of an
+Intel Xeon Platinum 8573C. Shared runners vary, so read the ratios.
+
+CPU time per call in ms, with the `pg` entry:
+
+| | `pg`, Node.js | Node.js | Bun | Perry |
+|---|---|---|---|---|
+| `select 1` | 0.050 | 0.048 | 0.039 | 0.072 |
+| 1 row by id | 0.053 | 0.047 | 0.045 | 0.079 |
+| 100 rows of 8 columns | 0.311 | 0.131 | 0.154 | 0.571 |
+| 1,000 rows | 2.18 | 1.01 | 0.710 | 5.06 |
+| 10,000 rows | 22.5 | 8.32 | 11.1 | 58.9 |
+| 10,000 rows, every value written as JSON | 48.6 | 30.5 | 19.6 | 75.6 |
+| 20,000 rows by cursor | 12.7 | 7.07 | 6.46 | 52.5 |
+| 50 queries at once, pool of 10 | 2.09 | 1.93 | 1.54 | 3.80 |
+
+A short program, and a process after many queries:
+
+| | `pg`, Node.js | Node.js | Bun | Perry |
+|---|---|---|---|---|
+| Start, connect, `select 1`, end: whole run | | 47 ms | 32 ms | **20 ms** |
+| the same: peak memory | | 50 MB | 33 MB | **31 MB** |
+| After all queries of the `pg` entry: memory | 231 MB | 170 MB | **82 MB** | 132 MB |
+| To install | Node.js and `node_modules` | Node.js and `node_modules` | Bun and `node_modules` | one file of 25 MB |
+
+The **main entry** costs more than `pg` for wide rows, because it makes
+`bigint`, `Decimal` and date objects (20 columns, wall time per call in ms):
+
+| | `pg`, Node.js | Node.js | Bun | Perry |
+|---|---|---|---|---|
+| `SELECT 1` | 0.050 | 0.049 | 0.038 | 0.094 |
+| 1,000 rows | 3.21 | 3.80 | 4.30 | 39.3 |
+| 10,000 rows | 24.9 | 38.4 | 41.9 | 407 |
+
+`parseTypes: 'minimal'` in the options of `connect()` leaves those values as
+strings. The `pg` entry does so for the types that `pg` leaves as strings.
+
+To repeat it: `node tests-pg/db.mjs start`, then `node tests-pg/runtimes.mjs`.
+The workflow `benchmark.yml` runs it on every push.
 
 ### The `pg` entry against `pg`
 
 CPU time per call, this package divided by `pg` 8.23.1; below 1 is cheaper.
-Apple M4, PostgreSQL 17.12, best of 3 rounds taking turns, on a machine that
-was also doing other work (`node tests-pg/bench.mjs`).
+Each column compares the two on the same runtime. Apple M4, PostgreSQL 17.12,
+best of 3 rounds taking turns, on a machine that was also doing other work
+(`node tests-pg/bench.mjs`).
 
 | | Node.js 26 | compiled by Perry |
 |---|---|---|
@@ -488,160 +545,30 @@ was also doing other work (`node tests-pg/bench.mjs`).
 The JSON rows are closer to what an application sees, because it uses the
 values. For very large results, read in batches with a cursor or a stream.
 
-### Hot-path throughput (what most benchmarks measure)
+### Other drivers, April 2026
 
-`bench/run-all.sh` against a local Postgres 16, 50 timed iterations +
-5 warmups per workload, p50 wall time. Lower is better:
+`bench/run-all.sh` with the main entry against a local Postgres 16, 50 timed
+iterations after 5 warmups, p50 wall time. Not measured again since then.
+Lower is better:
 
-| workload     | @perryts/postgres node | @perryts/postgres bun | @perryts/postgres perry-native¹ | pg (node)   | pg-native (node)² | postgres.js (node) | tokio-postgres (rust) |
-| ------------ | -------------------- | ------------------- | ----------------------------- | ----------- | ----------------- | ------------------ | --------------------- |
-| `SELECT 1`   | 82µs                 | 87µs                | 2.5 ms                        | 82µs        | 77µs              | 85µs               | 80µs                  |
-| param 1-row  | 138µs                | 63µs                | 2.0 ms                        | 132µs       | 77µs              | 137µs              | 80µs                  |
-| 1000 × 20    | 3.6 ms               | 3.4 ms              | 11.0 ms                       | **2.5 ms**  | 4.1 ms            | 3.0 ms             | 2.8 ms                |
-| 10000 × 20   | 36.0 ms              | 33.3 ms             | 100 ms                        | **22.1 ms** | 38.0 ms           | 28.7 ms            | 26.5 ms               |
+| workload     | @perryts/postgres node | @perryts/postgres bun | pg (node)   | pg-native (node)¹ | postgres.js (node) | tokio-postgres (rust) |
+| ------------ | ---------------------- | --------------------- | ----------- | ----------------- | ------------------ | --------------------- |
+| `SELECT 1`   | 82µs                   | 87µs                  | 82µs        | 77µs              | 85µs               | 80µs                  |
+| param 1-row  | 138µs                  | 63µs                  | 132µs       | 77µs              | 137µs              | 80µs                  |
+| 1000 × 20    | 3.6 ms                 | 3.4 ms                | **2.5 ms**  | 4.1 ms            | 3.0 ms             | 2.8 ms                |
+| 10000 × 20   | 36.0 ms                | 33.3 ms               | **22.1 ms** | 38.0 ms           | 28.7 ms            | 26.5 ms               |
 
-Perry-native is ~2.8× Node on bulk decode and ~30× on tiny queries.
-That's the worst axis for AOT: V8 has had 20 years of trace-JIT
-engineering specifically to optimise these tight loops, and Perry's
-arena GC can't match a generational collector for short-lived row
-objects. If your process runs a `while (true) { query; }` loop
-forever, **run Node or Bun**.
+¹ `pg-native` is the libpq N-API binding. Perry cannot load such addons, and
+  Bun needs a build against its own ABI. It is slower than `pg` on large
+  results, because every value crosses from C into a JS object.
 
-### Where Perry actually wins: cold start, memory, disk
-
-The thing you gain by AOT-compiling isn't a faster hot path — it's a
-process that's *ready before V8 is still loading*, uses a fraction of
-the memory, and ships as one file:
-
-| | Node (+tsx) | Bun | **Perry-native** |
-|-|---|---|---|
-| Cold start of a `console.log('hi')` script | 150 ms | 10 ms | **<10 ms (first run), ~1 ms after** |
-| Peak RSS for the same program | **37 MB** | 7.8 MB | **1.8 MB** |
-| Cold start of the driver's `conn.query('SELECT 1')` | 160–240 ms | 20–30 ms | (blocked on flakiness, see note¹) |
-| Driver binary / artifact | node runtime + `node_modules` | bun runtime + `node_modules` | single 4.6 MB static binary |
-| `node_modules` size to run the driver | ~40 MB | ~40 MB | 0 |
-| Deploys to iOS / Android / embedded | ❌ | ❌ | ✅ |
-
-For a long-running server — a web app, a queue worker — Node/Bun's
-JIT wins the per-query game and amortises the startup cost. For a
-**CLI tool**, a **short cron job**, a **serverless function that
-spins up and dies**, a **container that needs to boot fast**, or any
-**mobile / embedded deployment** — Perry wins on the things the
-environment actually measures you on.
-
-That's why this driver is pure TypeScript: the same source compiles
-three ways. You pick the target that matches what you're shipping.
-
-### Where the Perry-native driver fits
-
-| Scenario | Best choice | Why |
-| -------- | ----------- | --- |
-| Long-running web server with warm V8 | `@perryts/postgres` on Node / Bun, or `pg` if you want the absolute floor | JIT beats AOT on tight per-query loops |
-| CLI / one-shot tool that opens a connection, runs N queries, exits | `@perryts/postgres` on Perry-native | 5–20× faster startup, ~50 MB less RSS, single binary to distribute |
-| Serverless function (cold start is the whole game) | `@perryts/postgres` on Perry-native, OR Bun if you can ship a Bun-ABI target | Bun is 10ms-class on cold start too; Perry wins on RSS |
-| iOS / Android / watchOS app that needs local Postgres | `@perryts/postgres` on Perry-native | Node/Bun don't run there at all |
-| Embedded / resource-constrained Linux | `@perryts/postgres` on Perry-native | single static binary, no runtime deps |
-| ETL / analytics pipeline that processes millions of rows | **`pg` on Node**, with `parseTypes: 'minimal'` on this driver if you want the same API | pg's "strings by default" is the bulk-decode floor |
-
----
-
-¹ Perry-native runs via `perry compile src/…/bench-this.ts`. The
-  2–3 ms per-call floor is the AOT runtime's `Promise` / `async` /
-  FFI overhead — Node and Bun amortise that into ~100µs per call
-  via V8's / JSC's deopt-free hot paths. Bulk decode converged to
-  within ~2.8× of Node after the v0.5.30 hidden-class IC work
-  (standalone 10k×20 dynamic-key object build actually **beats**
-  Node at 3.3 ms vs 8.5 ms; the Postgres-path gap is all
-  protocol-frame decoding + per-cell wrapper allocation, not
-  object-shape cost).
-
-  Requires Perry ≥ 0.5.87. Prior fix chain: #32 / #33 / #34 / #35 /
-  #36 / #37 / #68 / #70 / #71 / #72 / #73.
-
-² `pg-native` is the libpq N-API binding. Only runs on **Node** in
-  practice: Perry-native can't load dynamically-linked C addons (this
-  driver exists precisely because that's a dead end for AOT targets),
-  and Bun requires a from-source rebuild against its own ABI v137
-  which isn't in the standard install flow.
-
-  Counter-intuitively, pg-native is **~1.8× slower** than `pg` (pure
-  JS) on bulk decode (37 ms vs 21 ms on 10k × 20). The N-API
-  boundary-crossing per row + per-cell marshalling into V8 objects
-  costs more than pg's stay-in-V8 text-format parser. C-speed inner
-  loops don't help when every parsed value still has to become a JS
-  heap object.
-
-### Perry-native journey
-
-The Perry-native column changed dramatically across 0.5.29 → 0.5.87:
-
-| workload      | 0.5.29     | 0.5.87    | change  |
-| ------------- | ---------- | --------- | ------- |
-| `SELECT 1`    | 3.0 ms     | 2.5 ms    | -17%    |
-| param 1-row   | 3.0 ms     | 2.0 ms    | -33%    |
-| 1000 × 20     | 42 ms      | 11 ms     | **-74%** |
-| 10000 × 20    | 764 ms     | 100 ms    | **-87%** |
-
-The big wins came from:
-
-1. **Hidden-class inline caches** for `obj[name] = value` writes (v0.5.30
-   closed [#37](https://github.com/PerryTS/perry/issues/37) which I filed
-   during this work). The linear-scan property set was O(N²) per row; the
-   IC transition-cache made it O(N). Alone closes most of the gap.
-2. **Escape-analysis scalar replacement** of non-escaping object literals
-   (v0.5.76 #66) — 10k row objects that never escape their iteration
-   frame stay on the stack.
-3. **GC root-scanning fixes** across v0.5.25–v0.5.28 that unblocked
-   iteration past the first query at all.
-
-Notes:
-
-- **`pg` is fastest by a meaningful margin** because it returns `int8`
-  / `numeric` / `date` / `time` / `timestamp` as raw strings unless
-  the caller opts into a parser — no `bigint`, no `Decimal`, no
-  `PgDate` per cell. Most of our remaining gap is the wrapper-allocation
-  cost on those types. We chose to wrap by default because the GUI use
-  case (Tusk) needs them typed; if you don't, those wrappers are pure
-  overhead — pass `parseTypes: 'minimal'` to `connect()` to opt out
-  and get the same string-as-default shape `pg` uses (~5% off our
-  default on mixed workloads, ~20% off on result sets dominated by
-  int8 / numeric / date columns):
-
-  ```ts
-  const conn = await connect({
-    host: 'db.example.com',
-    user: 'app',
-    database: 'myapp',
-    parseTypes: 'minimal',  // int8/numeric/date/time/timestamp/interval → string
-  });
-  ```
-- **`postgres.js`** sits between us and `pg`; same reason it's slower
-  than `pg` (some parsing) and same reason it's faster than us (less
-  parsing). We're within ~1.1–1.3× of it on bulk results — typically
-  faster on Bun, slightly slower on Node.
-- **`tokio-postgres` (Rust release build with `rust_decimal`)** is in
-  the same range as `postgres.js` on bulk results: 26.7 ms on
-  10000×20 vs our 34.9 ms (Node) / 32.5 ms (Bun). The bench reads
-  every cell into an owned `i64` / `String` / `Decimal` / `bool` so
-  the lazy `row.get<T>` path doesn't make Rust look unfairly fast.
-  On tiny queries Rust wins by a wide margin (35µs vs ~60µs) because
-  there's no V8 JIT warm-up tax. Bulk decoding, where most consumers
-  live, is dominated by the codec choices — language matters less
-  than what you parse into.
-- **Perry-native** has a constant ~3 ms per query overhead vs ~100µs
-  on the JS hosts — that's the AOT runtime's promise / async / FFI
-  per-call cost rather than anything driver-level. Bulk decode is
-  currently ~10–20× slower than the JS hosts on bulk results (42 ms
-  vs 3.5 ms on 1000×20; 764 ms vs 36 ms on 10000×20) — every row
-  builds a wrapper-heavy object chain in Perry's arena GC and there's
-  real per-cell cost there the JS JITs optimise out. Correctness
-  landed first across PerryTS/perry #32 / #33 / #34 / #35 / #36
-  (module-level globals weren't registered as GC roots, so
-  `CONN_STATES` was getting swept mid-decode). Speed is landing in
-  increments — 0.5.29 shipped a ~14% cut on the 10k-row workload by
-  gating the shape-clone on a `GC_FLAG_SHAPE_SHARED` bit and moving
-  the accessor-descriptor `String` allocation to a lazy path.
-  Requires Perry ≥ 0.5.29.
+- **`pg`** was the fastest here on large results, because it returns `int8`,
+  `numeric`, `date`, `time` and `timestamp` as strings. This is about the main
+  entry; for the `pg` entry see the tables above.
+- **`postgres.js`** parses some of these types, and is between the two.
+- **`tokio-postgres`** is a release build with `rust_decimal`; the bench reads
+  every cell into an owned value, so that lazy access does not make it look
+  better than it is.
 
 Reproduce: see [`bench/README.md`](./bench/README.md) for the full
 setup (local Postgres, `npm install`, optional Rust toolchain) and
